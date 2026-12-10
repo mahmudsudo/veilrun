@@ -1,0 +1,322 @@
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..d1035eb
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,4 @@
++
++## Multiplayer and submission notes
++
++The four-operator sandbox is a local rules preview with Ghost, Cipher, Wraith and Sentinel class passives. It is not yet a four-player on-chain FHE match; the current Solidity coordinator remains a two-player match. See `submission/` for the demo-video script, announcement draft and final validation checklist.
+diff --git a/src/game/multiplayer.test.ts b/src/game/multiplayer.test.ts
+new file mode 100644
+index 0000000..23f6008
+--- /dev/null
++++ b/src/game/multiplayer.test.ts
+@@ -0,0 +1,38 @@
++import { describe, expect, it } from 'vitest';
++import { createSquadState, resolveSquadRound, type SquadActions } from './multiplayer';
++
++const actions = (ghost: SquadActions['ghost'], cipher: SquadActions['cipher'], wraith: SquadActions['wraith'], sentinel: SquadActions['sentinel']): SquadActions => ({ ghost, cipher, wraith, sentinel });
++
++describe('four-operator local squad mode', () => {
++  it('creates four distinct operator classes', () => {
++    const state = createSquadState();
++    expect(Object.keys(state.operators)).toHaveLength(4);
++    expect(new Set(Object.values(state.operators).map((operator) => operator.class)).size).toBe(4);
++  });
++
++  it('applies Wraith movement and Ghost steal specialization', () => {
++    const state = createSquadState();
++    const moved = resolveSquadRound(state, actions('infiltrate', 'infiltrate', 'infiltrate', 'infiltrate'));
++    expect(moved.operators.wraith.position).toBe(2);
++    const stolen = resolveSquadRound(moved, actions('steal', 'scan', 'steal', 'scan'));
++    expect(stolen.operators.ghost.score).toBe(12);
++    expect(stolen.operators.wraith.shards).toBe(1);
++  });
++
++  it('resolves sabotage against multiple simultaneous steals and applies Sentinel mitigation', () => {
++    const state = createSquadState();
++    const infiltrated = resolveSquadRound(state, actions('infiltrate', 'infiltrate', 'infiltrate', 'infiltrate'));
++    const resolved = resolveSquadRound(infiltrated, actions('steal', 'sabotage', 'steal', 'steal'));
++    expect(resolved.operators.ghost.health).toBe(80);
++    expect(resolved.operators.wraith.health).toBe(80);
++    expect(resolved.operators.sentinel.health).toBe(90);
++    expect(resolved.operators.cipher.score).toBe(24);
++  });
++
++  it('prevents extraction without a shard', () => {
++    const state = createSquadState();
++    const resolved = resolveSquadRound(state, actions('extract', 'scan', 'scan', 'scan'));
++    expect(resolved.operators.ghost.extracted).toBe(false);
++    expect(resolved.operators.ghost.score).toBe(0);
++  });
++});
+diff --git a/src/game/multiplayer.ts b/src/game/multiplayer.ts
+new file mode 100644
+index 0000000..81ee4dd
+--- /dev/null
++++ b/src/game/multiplayer.ts
+@@ -0,0 +1,102 @@
++export const SQUAD_ACTIONS = ['infiltrate', 'steal', 'sabotage', 'scan', 'evade', 'extract'] as const;
++export type SquadAction = (typeof SQUAD_ACTIONS)[number];
++export type OperatorClass = 'Ghost' | 'Cipher' | 'Wraith' | 'Sentinel';
++export type OperatorId = 'ghost' | 'cipher' | 'wraith' | 'sentinel';
++
++export interface SquadOperator {
++  id: OperatorId;
++  name: string;
++  class: OperatorClass;
++  position: number;
++  score: number;
++  shards: number;
++  health: number;
++  extracted: boolean;
++}
++
++export interface SquadState {
++  round: number;
++  maxRounds: number;
++  operators: Record<OperatorId, SquadOperator>;
++  history: string[];
++  status: 'planning' | 'finished';
++}
++
++export type SquadActions = Record<OperatorId, SquadAction>;
++
++export function createSquadState(): SquadState {
++  return {
++    round: 1,
++    maxRounds: 5,
++    status: 'planning',
++    operators: {
++      ghost: { id: 'ghost', name: 'Ghost', class: 'Ghost', position: 0, score: 0, shards: 0, health: 100, extracted: false },
++      cipher: { id: 'cipher', name: 'Cipher-09', class: 'Cipher', position: 0, score: 0, shards: 0, health: 100, extracted: false },
++      wraith: { id: 'wraith', name: 'Wraith', class: 'Wraith', position: 0, score: 0, shards: 0, health: 100, extracted: false },
++      sentinel: { id: 'sentinel', name: 'Sentinel', class: 'Sentinel', position: 0, score: 0, shards: 0, health: 100, extracted: false },
++    },
++    history: ['Four-operator squad initialized. All actions resolve simultaneously in this local sandbox.'],
++  };
++}
++
++const ids: OperatorId[] = ['ghost', 'cipher', 'wraith', 'sentinel'];
++
++export function resolveSquadRound(state: SquadState, actions: SquadActions): SquadState {
++  if (state.status !== 'planning') throw new Error('The squad operation has ended.');
++  const next = structuredClone(state);
++  const events: string[] = [];
++
++  for (const id of ids) {
++    const operator = next.operators[id];
++    if (operator.extracted || operator.health <= 0) continue;
++    const action = actions[id];
++    if (action === 'infiltrate') {
++      const distance = operator.class === 'Wraith' ? 2 : 1;
++      operator.position = Math.min(14, operator.position + distance);
++      events.push(`${operator.name} advanced ${distance} sector(s).`);
++    } else if (action === 'steal') {
++      if (operator.position === 0) events.push(`${operator.name} found no data at the perimeter.`);
++      else {
++        operator.shards += 1;
++        operator.score += operator.class === 'Ghost' ? 12 : 10;
++        events.push(`${operator.name} secured a shard.`);
++      }
++    } else if (action === 'sabotage') {
++      const caught = ids.filter((targetId) => targetId !== id && !next.operators[targetId].extracted && actions[targetId] === 'steal');
++      if (caught.length) {
++        operator.score += (operator.class === 'Cipher' ? 10 : 8) * caught.length;
++        events.push(`${operator.name} disrupted ${caught.length} rival operation(s).`);
++      } else events.push(`${operator.name} found no rival operation to disrupt.`);
++    } else if (action === 'scan') events.push(`${operator.name} scanned the facility.`);
++    else if (action === 'evade') events.push(`${operator.name} entered an evasive stance.`);
++    else if (action === 'extract') {
++      if (operator.shards > 0) {
++        operator.extracted = true;
++        operator.score += 15;
++        events.push(`${operator.name} extracted with ${operator.shards} shard(s).`);
++      } else events.push(`${operator.name} cannot extract without a shard.`);
++    }
++  }
++
++  // Resolve damage after all actions, preserving simultaneous-action semantics.
++  for (const targetId of ids) {
++    const target = next.operators[targetId];
++    if (target.extracted || actions[targetId] !== 'steal') continue;
++    const attackers = ids.filter((attackerId) => attackerId !== targetId && actions[attackerId] === 'sabotage');
++    if (attackers.length) {
++      const damagePerAttacker = target.class === 'Sentinel' ? 10 : 20;
++      target.health = Math.max(0, target.health - damagePerAttacker * attackers.length);
++      // A caught steal does not retain its shard or its steal points.
++      if (target.position > 0 && target.shards > 0) target.shards -= 1;
++      target.score = Math.max(0, target.score - (target.class === 'Ghost' ? 12 : 10));
++      events.push(`${target.name} took ${damagePerAttacker * attackers.length} damage from sabotage.`);
++    }
++  }
++
++  next.history = [...next.history, ...events];
++  next.round += 1;
++  next.status = next.round > next.maxRounds || ids.every((id) => next.operators[id].extracted || next.operators[id].health === 0)
++    ? 'finished'
++    : 'planning';
++  return next;
++}
+diff --git a/src/ui/App.tsx b/src/ui/App.tsx
+index c581224..b3f0bc5 100644
+--- a/src/ui/App.tsx
++++ b/src/ui/App.tsx
+@@ -3,6 +3,7 @@ import { Activity, ArrowUpRight, Crosshair, Eye, LockKeyhole, Radar, RotateCcw,
+ import { createInitialState, getWinner, resolveRound } from '../game/engine';
+ import { ACTIONS, ACTION_DESCRIPTIONS, ACTION_LABELS, type Action, type GameState } from '../game/types';
+ import WalletPanel from './WalletPanel';
++import SquadPreview from './SquadPreview';
+ 
+ const actionIcons = { infiltrate: ArrowUpRight, steal: Vault, sabotage: Skull, scan: Radar, evade: Shield, extract: LockKeyhole };
+ 
+@@ -90,6 +91,7 @@ export default function App() {
+           {winner && <div className="winner-panel"><Sparkles size={18}/><strong>{winner === 'draw' ? 'MATCH DRAW' : winner === 'ghost' ? 'YOU WIN' : 'CIPHER-09 WINS'}</strong><button onClick={reset}>RUN IT BACK</button></div>}
+         </aside>
+       </section>
++      <SquadPreview />
+       <footer><span>VEILRUN © 2026</span><span>BUILT FOR THE ZAMA CONFIDENTIAL GAMING CHALLENGE</span><span>PROTOTYPE 0.1.0</span></footer>
+     </main>
+   );
+diff --git a/src/ui/SquadPreview.tsx b/src/ui/SquadPreview.tsx
+new file mode 100644
+index 0000000..0b9b524
+--- /dev/null
++++ b/src/ui/SquadPreview.tsx
+@@ -0,0 +1,44 @@
++import { useState } from 'react';
++import { createSquadState, resolveSquadRound, type SquadAction } from '../game/multiplayer';
++
++export default function SquadPreview() {
++  const [state, setState] = useState(createSquadState);
++  const [choice, setChoice] = useState<SquadAction>('infiltrate');
++
++  function resolve() {
++    if (state.status === 'finished') return;
++    const ai: Record<'cipher' | 'wraith' | 'sentinel', SquadAction> = {
++      cipher: state.operators.cipher.shards > 0 ? 'extract' : 'infiltrate',
++      wraith: state.operators.wraith.position > 0 ? 'steal' : 'infiltrate',
++      sentinel: state.round % 2 === 0 ? 'sabotage' : 'infiltrate',
++    };
++    setState(resolveSquadRound(state, { ghost: choice, ...ai }));
++  }
++
++  function reset() {
++    setState(createSquadState());
++    setChoice('infiltrate');
++  }
++
++  return (
++    <section className="squad-preview">
++      <div className="squad-heading"><div><span className="kicker">MULTIPLAYER EXPANSION</span><h2>Four-operator squad sandbox</h2></div><span className="squad-round">ROUND {Math.min(state.round, state.maxRounds)} / {state.maxRounds}</span></div>
++      <p className="squad-copy">A local four-player rules preview with distinct operator abilities. It is not yet a four-player on-chain FHE match.</p>
++      <div className="squad-grid">
++        {Object.values(state.operators).map((operator) => (
++          <article className="squad-card" key={operator.id}>
++            <span className="squad-class">{operator.class}</span><strong>{operator.name}</strong>
++            <div className="squad-stats"><span>{operator.score} PTS</span><span>{operator.health} HP</span><span>{operator.shards} SHARDS</span></div>
++            <small>{operator.extracted ? 'EXTRACTED' : `SECTOR ${operator.position + 1}`}</small>
++          </article>
++        ))}
++      </div>
++      <div className="squad-controls">
++        <label>GHOST ACTION<select value={choice} onChange={(event) => setChoice(event.target.value as SquadAction)}>{['infiltrate', 'steal', 'sabotage', 'scan', 'evade', 'extract'].map((action) => <option key={action} value={action}>{action.toUpperCase()}</option>)}</select></label>
++        <button onClick={resolve} disabled={state.status === 'finished'}>RESOLVE SIMULTANEOUS ROUND</button>
++        <button className="squad-reset" onClick={reset}>RESET</button>
++      </div>
++      <div className="squad-feed">{state.history.slice(-4).reverse().map((line, index) => <p key={`${line}-${index}`}>{line}</p>)}</div>
++    </section>
++  );
++}
+diff --git a/src/ui/styles.css b/src/ui/styles.css
+index facd992..e437b0b 100644
+--- a/src/ui/styles.css
++++ b/src/ui/styles.css
+@@ -15,3 +15,24 @@
+ .wallet-match-input input { width: 100px; padding: 10px; border: 1px solid rgba(123, 147, 167, .3); border-radius: 6px; color: #f3f6f8; background: #101c28; font: inherit; }
+ .wallet-status { margin: 14px 0 0; color: #d4e0e8; font-size: 12px; overflow-wrap: anywhere; }
+ .wallet-note { margin: 9px 0 0; color: #8295a3; font-size: 11px; line-height: 1.6; }
++
++
++.squad-preview { margin: 34px 0 28px; padding: 24px; border: 1px solid rgba(123, 147, 167, .2); border-radius: 14px; background: rgba(10, 18, 27, .72); }
++.squad-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
++.squad-heading h2 { margin: 5px 0 0; font-size: 21px; }
++.squad-round, .squad-class { color: #d5ad70; font-size: 10px; letter-spacing: .13em; text-transform: uppercase; }
++.squad-copy { color: #91a4b2; font-size: 12px; line-height: 1.6; }
++.squad-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
++.squad-card { display: grid; gap: 8px; padding: 14px; border: 1px solid rgba(123, 147, 167, .2); border-radius: 9px; background: rgba(20, 32, 44, .72); }
++.squad-card strong { color: #edf2f5; font-size: 13px; }
++.squad-stats { display: flex; flex-wrap: wrap; gap: 8px; color: #c5d1d9; font-size: 9px; }
++.squad-card small { color: #8295a3; font-size: 9px; }
++.squad-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
++.squad-controls label { display: grid; gap: 6px; color: #91a4b2; font-size: 9px; letter-spacing: .1em; }
++.squad-controls select { min-width: 150px; padding: 10px; border: 1px solid rgba(123, 147, 167, .3); border-radius: 6px; color: #f3f6f8; background: #101c28; }
++.squad-controls button { padding: 11px 14px; border: 1px solid #b88d4f; border-radius: 6px; color: #f5dfb8; background: rgba(184, 141, 79, .12); font: inherit; font-size: 10px; letter-spacing: .1em; cursor: pointer; }
++.squad-controls button:disabled { opacity: .5; cursor: not-allowed; }
++.squad-controls .squad-reset { border-color: rgba(123, 147, 167, .35); color: #c2d0da; background: transparent; }
++.squad-feed { display: grid; gap: 4px; margin-top: 14px; }
++.squad-feed p { margin: 0; color: #a8b7c1; font-size: 11px; line-height: 1.5; }
++@media (max-width: 760px) { .squad-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+diff --git a/submission/DEMO-VIDEO-SCRIPT.md b/submission/DEMO-VIDEO-SCRIPT.md
+new file mode 100644
+index 0000000..499f562
+--- /dev/null
++++ b/submission/DEMO-VIDEO-SCRIPT.md
+@@ -0,0 +1,11 @@
++# VEILRUN demo video script (90–120 seconds)
++
++1. Open the local app and introduce VEILRUN as a simultaneous-action confidential tactical game.
++2. Show the six actions and explain that the local browser simulation is a prototype, not a privacy boundary.
++3. Show the four-operator sandbox and its class passives; clearly label it as local-only preview.
++4. Connect a Sepolia wallet and create/join a match after deploying the contract.
++5. In a terminal, run the contract test suite and show the passing test count.
++6. Explain that action ciphertexts, scoring, health, loot, and objectives are handled by FHEVM contract logic; distinguish local mock tests from real Sepolia encryption.
++7. End with the repository URL and Zama Developer Program submission context.
++
++Do not present the local simulation or four-player sandbox as an on-chain FHE deployment. Record the final real-Sepolia transaction only after deployment and live FHE input encryption have been verified.
+diff --git a/submission/SUBMISSION-CHECKLIST.md b/submission/SUBMISSION-CHECKLIST.md
+new file mode 100644
+index 0000000..39fa208
+--- /dev/null
++++ b/submission/SUBMISSION-CHECKLIST.md
+@@ -0,0 +1,10 @@
++# VEILRUN submission checklist
++
++- [ ] Run frontend tests and production build.
++- [ ] Run contract tests and compile from a clean install.
++- [ ] Deploy `VeilrunGame` to Sepolia and record the verified address.
++- [ ] Complete encrypted action input encryption with the Zama Relayer SDK.
++- [ ] Verify user-only decryption of score, health, loot and objective handles on Sepolia.
++- [ ] Record the demo using `DEMO-VIDEO-SCRIPT.md`.
++- [ ] Replace placeholders in the repository and X announcement with the actual repository and deployment links.
++- [ ] Confirm that the four-operator mode is labelled local-only until its contract implementation is complete.
+diff --git a/submission/X-ANNOUNCEMENT.md b/submission/X-ANNOUNCEMENT.md
+new file mode 100644
+index 0000000..c535401
+--- /dev/null
++++ b/submission/X-ANNOUNCEMENT.md
+@@ -0,0 +1,9 @@
++Building VEILRUN: a confidential tactical heist game for the Zama Developer Program.
++
++Players lock simultaneous actions while FHEVM keeps action values, scores, health, loot rolls and secret objectives encrypted during on-chain resolution.
++
++The prototype now includes encrypted combat, random loot, private missions and extraction eligibility, plus a four-operator local rules preview.
++
++Next milestone: complete the live Sepolia FHE Relayer interaction path and validate it end-to-end.
++
++#Zama #FHEVM #Web3Gaming #ConfidentialComputing
+diff --git a/src/game/multiplayer.test.ts b/src/game/multiplayer.test.ts
+index 23f6008..5378794 100644
+--- a/src/game/multiplayer.test.ts
++++ b/src/game/multiplayer.test.ts
+@@ -26,7 +26,7 @@ describe('four-operator local squad mode', () => {
+     expect(resolved.operators.ghost.health).toBe(80);
+     expect(resolved.operators.wraith.health).toBe(80);
+     expect(resolved.operators.sentinel.health).toBe(90);
+-    expect(resolved.operators.cipher.score).toBe(24);
++    expect(resolved.operators.cipher.score).toBe(30);
+   });
+ 
+   it('prevents extraction without a shard', () => {

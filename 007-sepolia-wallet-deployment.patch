@@ -1,0 +1,308 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..49309d0
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1 @@
++VITE_VEILRUN_CONTRACT_ADDRESS=0xYOUR_DEPLOYED_SEPOLIA_CONTRACT_ADDRESS
+diff --git a/package.json b/package.json
+index fd826c9..f0654da 100644
+--- a/package.json
++++ b/package.json
+@@ -13,7 +13,8 @@
+   "dependencies": {
+     "lucide-react": "^0.468.0",
+     "react": "^19.0.0",
+-    "react-dom": "^19.0.0"
++    "react-dom": "^19.0.0",
++    "ethers": "^6.16.0"
+   },
+   "devDependencies": {
+     "@types/react": "^19.0.0",
+diff --git a/packages/contracts/.env.example b/packages/contracts/.env.example
+new file mode 100644
+index 0000000..bc8e1ee
+--- /dev/null
++++ b/packages/contracts/.env.example
+@@ -0,0 +1,3 @@
++# Copy to .env. Never commit real keys or RPC credentials.
++SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com
++PRIVATE_KEY=0xYOUR_TESTNET_PRIVATE_KEY
+diff --git a/packages/contracts/hardhat.config.ts b/packages/contracts/hardhat.config.ts
+index e08adaa..9adcff2 100644
+--- a/packages/contracts/hardhat.config.ts
++++ b/packages/contracts/hardhat.config.ts
+@@ -1,3 +1,4 @@
++import "dotenv/config";
+ import "@fhevm/hardhat-plugin";
+ import "@nomicfoundation/hardhat-ethers";
+ import "@nomicfoundation/hardhat-chai-matchers";
+@@ -11,6 +12,13 @@ const config: HardhatUserConfig = {
+       optimizer: { enabled: true, runs: 200 },
+     },
+   },
++  networks: {
++    sepolia: {
++      url: process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com",
++      chainId: 11155111,
++      accounts: process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : [],
++    },
++  },
+   paths: {
+     sources: "./contracts",
+     tests: "./test",
+diff --git a/packages/contracts/package.json b/packages/contracts/package.json
+index 504c45f..a675e66 100644
+--- a/packages/contracts/package.json
++++ b/packages/contracts/package.json
+@@ -6,7 +6,8 @@
+   "scripts": {
+     "compile": "hardhat compile",
+     "test": "hardhat test",
+-    "clean": "hardhat clean"
++    "clean": "hardhat clean",
++    "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia"
+   },
+   "devDependencies": {
+     "@fhevm/hardhat-plugin": "0.4.2",
+@@ -19,6 +20,7 @@
+     "ethers": "^6.16.0",
+     "hardhat": "2.30.0",
+     "ts-node": "10.9.2",
+-    "typescript": "5.7.2"
++    "typescript": "5.7.2",
++    "dotenv": "^16.4.7"
+   }
+ }
+diff --git a/packages/contracts/scripts/deploy.ts b/packages/contracts/scripts/deploy.ts
+new file mode 100644
+index 0000000..2d9403c
+--- /dev/null
++++ b/packages/contracts/scripts/deploy.ts
+@@ -0,0 +1,19 @@
++import { ethers } from 'hardhat';
++
++async function main() {
++  const [deployer] = await ethers.getSigners();
++  if (!deployer) throw new Error('No deployer configured. Set PRIVATE_KEY in packages/contracts/.env.');
++  console.log(`Deploying VeilrunGame with ${deployer.address}`);
++  const factory = await ethers.getContractFactory('VeilrunGame');
++  const game = await factory.deploy();
++  await game.waitForDeployment();
++  const address = await game.getAddress();
++  console.log(`VeilrunGame deployed at: ${address}`);
++  console.log(`Explorer: https://sepolia.etherscan.io/address/${address}`);
++  console.log('Set VITE_VEILRUN_CONTRACT_ADDRESS to this address in the frontend environment.');
++}
++
++main().catch((error) => {
++  console.error(error);
++  process.exitCode = 1;
++});
+diff --git a/src/chain/veilrunAbi.ts b/src/chain/veilrunAbi.ts
+new file mode 100644
+index 0000000..25a16f7
+--- /dev/null
++++ b/src/chain/veilrunAbi.ts
+@@ -0,0 +1,7 @@
++export const VEILRUN_ABI = [
++  'function createMatch() returns (uint256 matchId)',
++  'function joinMatch(uint256 matchId)',
++  'function getMatchInfo(uint256 matchId) view returns (tuple(address creator,address opponent,uint8 currentRound,uint8 status,bool creatorSubmitted,bool opponentSubmitted))',
++  'event MatchCreated(uint256 indexed matchId,address indexed creator)',
++  'event PlayerJoined(uint256 indexed matchId,address indexed opponent)',
++] as const;
+diff --git a/src/ui/App.tsx b/src/ui/App.tsx
+index fc0963e..c581224 100644
+--- a/src/ui/App.tsx
++++ b/src/ui/App.tsx
+@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
+ import { Activity, ArrowUpRight, Crosshair, Eye, LockKeyhole, Radar, RotateCcw, Shield, Skull, Sparkles, Vault } from 'lucide-react';
+ import { createInitialState, getWinner, resolveRound } from '../game/engine';
+ import { ACTIONS, ACTION_DESCRIPTIONS, ACTION_LABELS, type Action, type GameState } from '../game/types';
++import WalletPanel from './WalletPanel';
+ 
+ const actionIcons = { infiltrate: ArrowUpRight, steal: Vault, sabotage: Skull, scan: Radar, evade: Shield, extract: LockKeyhole };
+ 
+@@ -47,6 +48,7 @@ export default function App() {
+         <div className="hero-meta"><span><LockKeyhole size={14}/> PRIVATE BY DESIGN</span><span><Crosshair size={14}/> SIMULTANEOUS STRATEGY</span><span><Activity size={14}/> ROUND {Math.min(state.round, state.maxRounds)} / {state.maxRounds}</span></div>
+       </section>
+ 
++      <WalletPanel />
+       <section className="game-layout">
+         <div className="main-column">
+           <div className="section-heading"><div><span className="kicker">LIVE OPERATION</span><h2>Facility overview</h2></div><span className="status-tag">{state.status === 'finished' ? 'MATCH COMPLETE' : 'OPERATION ACTIVE'}</span></div>
+diff --git a/src/ui/WalletPanel.tsx b/src/ui/WalletPanel.tsx
+new file mode 100644
+index 0000000..cf9dc22
+--- /dev/null
++++ b/src/ui/WalletPanel.tsx
+@@ -0,0 +1,101 @@
++import { useState } from 'react';
++import { BrowserProvider, Contract, isAddress } from 'ethers';
++import { VEILRUN_ABI } from '../chain/veilrunAbi';
++
++declare global {
++  interface Window {
++    ethereum?: {
++      request(args: { method: string; params?: unknown[] }): Promise<unknown>;
++    };
++  }
++}
++
++const CONTRACT_ADDRESS = import.meta.env.VITE_VEILRUN_CONTRACT_ADDRESS ?? '';
++const SEPOLIA_CHAIN_ID = 11155111n;
++
++export default function WalletPanel() {
++  const [account, setAccount] = useState('');
++  const [network, setNetwork] = useState('Not connected');
++  const [matchId, setMatchId] = useState('1');
++  const [status, setStatus] = useState('Connect a wallet to create or join an on-chain match.');
++  const [busy, setBusy] = useState(false);
++
++  async function connectWallet() {
++    if (!window.ethereum) {
++      setStatus('No injected wallet found. Install or open a browser wallet such as MetaMask.');
++      return;
++    }
++    setBusy(true);
++    try {
++      const provider = new BrowserProvider(window.ethereum);
++      await provider.send('eth_requestAccounts', []);
++      const signer = await provider.getSigner();
++      const chain = await provider.getNetwork();
++      setAccount(await signer.getAddress());
++      setNetwork(chain.chainId === SEPOLIA_CHAIN_ID ? 'Sepolia' : `Chain ${chain.chainId}`);
++      setStatus(chain.chainId === SEPOLIA_CHAIN_ID
++        ? 'Wallet connected to Sepolia.'
++        : 'Wallet connected. Switch to Sepolia (chain ID 11155111) before using the deployed game.');
++    } catch (error) {
++      setStatus(error instanceof Error ? error.message : 'Wallet connection failed.');
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  async function runMatchAction(action: 'create' | 'join') {
++    if (!window.ethereum || !account) {
++      setStatus('Connect your wallet first.');
++      return;
++    }
++    if (!isAddress(CONTRACT_ADDRESS)) {
++      setStatus('Set VITE_VEILRUN_CONTRACT_ADDRESS after deploying VeilrunGame to Sepolia.');
++      return;
++    }
++    setBusy(true);
++    try {
++      const provider = new BrowserProvider(window.ethereum);
++      const chain = await provider.getNetwork();
++      if (chain.chainId !== SEPOLIA_CHAIN_ID) throw new Error('Please switch your wallet to Sepolia.');
++      const signer = await provider.getSigner();
++      const game = new Contract(CONTRACT_ADDRESS, VEILRUN_ABI, signer);
++      const tx = action === 'create'
++        ? await game.createMatch()
++        : await game.joinMatch(BigInt(matchId));
++      setStatus(`Transaction submitted: ${tx.hash}`);
++      const receipt = await tx.wait();
++      if (action === 'create') {
++        const created = receipt.logs
++          .map((log: { topics: string[]; data: string }) => {
++            try { return game.interface.parseLog(log); } catch { return null; }
++          })
++          .find((event: { name: string } | null) => event?.name === 'MatchCreated');
++        if (created) setMatchId(String(created.args.matchId));
++      }
++      setStatus(`${action === 'create' ? 'Match created' : 'Joined match'} in transaction ${receipt.hash}`);
++    } catch (error) {
++      setStatus(error instanceof Error ? error.message : 'Transaction failed.');
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  return (
++    <section className="wallet-panel">
++      <div className="wallet-panel-heading">
++        <div><span className="kicker">ON-CHAIN LOBBY</span><h2>Sepolia connection</h2></div>
++        <span className={`wallet-network ${network === 'Sepolia' ? 'wallet-network-live' : ''}`}>{network}</span>
++      </div>
++      <div className="wallet-controls">
++        <button className="wallet-connect" onClick={connectWallet} disabled={busy}>
++          {busy ? 'PLEASE WAIT…' : account ? `${account.slice(0, 6)}…${account.slice(-4)}` : 'CONNECT WALLET'}
++        </button>
++        <label className="wallet-match-input">MATCH ID<input value={matchId} onChange={(event) => setMatchId(event.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" /></label>
++        <button className="wallet-action" onClick={() => runMatchAction('create')} disabled={busy}>CREATE MATCH</button>
++        <button className="wallet-action secondary" onClick={() => runMatchAction('join')} disabled={busy || !matchId}>JOIN MATCH</button>
++      </div>
++      <p className="wallet-status" role="status">{status}</p>
++      <p className="wallet-note">This lobby handles wallet connection and public match setup. Secret action encryption/submission is still a separate FHE Relayer SDK integration step; the local simulation above does not submit actions on-chain.</p>
++    </section>
++  );
++}
+diff --git a/src/ui/styles.css b/src/ui/styles.css
+index 43eb224..facd992 100644
+--- a/src/ui/styles.css
++++ b/src/ui/styles.css
+@@ -1,2 +1,17 @@
+ @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
+ :root{font-family:Manrope,ui-sans-serif,system-ui,sans-serif;color:#edf0f7;background:#090b12;font-synthesis:none;text-rendering:optimizeLegibility;font-optical-sizing:auto;font-weight:400;--muted:#858b9e;--line:#252a39;--cyan:#68e0d0;--purple:#9c8cff}*{box-sizing:border-box}body{margin:0;min-width:320px;background:radial-gradient(ellipse at 50% -20%,#1a2034 0,transparent 55%),#090b12}button{font:inherit}.shell{max-width:1280px;margin:auto;padding:0 42px}.topbar{height:76px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}.brand{display:flex;align-items:center;gap:10px;color:#f5f6fb;text-decoration:none;font-weight:800;letter-spacing:.12em;font-size:16px}.brand-mark{width:30px;height:30px;border:1px solid #4b5470;border-radius:9px;display:grid;place-items:center;color:var(--cyan)}.brand-accent{color:var(--cyan)}.network-pill,.eyebrow,.hero-meta,.kicker,.status-tag,.round-label,.facility-top,.map-legend,.panel-title,.operator-stats small,.objective-panel>small,footer{font-family:'DM Mono',monospace;letter-spacing:.09em}.network-pill{font-size:10px;color:#9da4b7;border:1px solid var(--line);border-radius:30px;padding:9px 13px}.pulse,.eyebrow span,.live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--cyan);margin-right:7px;box-shadow:0 0 12px #68e0d088}.divider-dot{padding:0 6px;color:#555}.icon-button{border:1px solid var(--line);background:#111521;color:#b7bfd0;border-radius:9px;width:36px;height:36px;display:grid;place-items:center;cursor:pointer}.hero{padding:67px 0 45px}.eyebrow{font-size:10px;color:var(--cyan)}.hero h1{font-size:clamp(42px,6vw,76px);line-height:.98;letter-spacing:-.065em;margin:22px 0 15px;font-weight:800}.hero h1 em{font-style:normal;color:transparent;-webkit-text-stroke:1px #a8b0c6}.hero-copy{color:#a2a8b8;font-size:15px;max-width:530px;line-height:1.7}.hero-meta{display:flex;gap:25px;flex-wrap:wrap;margin-top:27px;color:#9299ac;font-size:9px}.hero-meta span{display:flex;align-items:center;gap:7px}.hero-meta svg{color:var(--cyan)}.game-layout{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,.85fr);gap:24px;padding-bottom:70px}.main-column,.side-column{min-width:0}.section-heading{display:flex;align-items:end;justify-content:space-between;margin:0 0 14px}.kicker{font-size:9px;color:var(--cyan)}h2{font-size:21px;letter-spacing:-.04em;margin:5px 0 0}.status-tag,.round-label{font-size:9px;color:#9ba3b8;border:1px solid var(--line);padding:7px 9px;border-radius:5px}.facility,.panel{background:linear-gradient(145deg,#121725,#0e121d);border:1px solid var(--line);border-radius:12px}.facility{padding:17px 18px 14px}.facility-top{display:flex;justify-content:space-between;color:#8b93a8;font-size:9px;margin-bottom:16px}.facility-top b{color:var(--cyan);font-weight:500}.map-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}.sector{aspect-ratio:1.55;border:1px solid #252d40;border-radius:6px;background:linear-gradient(135deg,#151d2c,#101522);display:flex;align-items:center;justify-content:center;position:relative;color:#5e6b84}.sector-index{font:9px 'DM Mono';opacity:.6}.you-sector{border-color:#68e0d0aa;background:#15302f}.rival-sector{border-color:#a28cff99;background:#211d38}.vault-sector{color:#d7c77e;border-color:#71643a;background:#292517;flex-direction:column;gap:3px}.vault-sector small{font:7px 'DM Mono';letter-spacing:.08em}.operator-token{width:25px;height:25px;border-radius:50%;display:grid;place-items:center;font:11px 'DM Mono';font-weight:500}.you-token{background:var(--cyan);color:#071311;box-shadow:0 0 18px #68e0d066}.rival-token{background:var(--purple);color:#100d20;box-shadow:0 0 18px #9c8cff66}.map-legend{display:flex;gap:17px;flex-wrap:wrap;margin-top:15px;color:#8e96aa;font-size:8px}.map-legend span{display:flex;align-items:center;gap:6px}.map-legend i{width:6px;height:6px;border-radius:50%}.legend-you{background:var(--cyan)}.legend-rival{background:var(--purple)}.legend-vault{background:#d7c77e}.action-heading{margin-top:30px}.action-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.action-card{position:relative;text-align:left;min-height:122px;padding:14px 12px;background:#111622;border:1px solid #252c3c;border-radius:9px;color:#e9edf7;cursor:pointer;transition:.18s}.action-card:hover{border-color:#58647e;transform:translateY(-1px)}.action-card.selected{border-color:var(--cyan);background:linear-gradient(145deg,#142b2b,#111622);box-shadow:inset 0 0 0 1px #68e0d022}.action-icon{display:block;color:var(--cyan);margin-bottom:9px}.action-card strong{display:block;font-size:11px}.action-card small{display:block;color:#9299ab;font-size:9px;line-height:1.5;margin-top:5px;max-width:160px}.radio-dot{position:absolute;right:11px;top:13px;width:9px;height:9px;border:1px solid #596276;border-radius:50%}.selected .radio-dot{border:3px solid var(--cyan);background:#172a29}.submit-button{width:100%;margin-top:13px;border:0;border-radius:8px;padding:15px;background:var(--cyan);color:#071411;font:500 11px 'DM Mono';letter-spacing:.08em;display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer;transition:.2s}.submit-button:hover:not(:disabled){background:#8af0e3;box-shadow:0 7px 30px #68e0d033}.submit-button span{margin-left:auto;font-size:18px}.submit-button:disabled{opacity:.45;cursor:not-allowed}.disclaimer{font-size:10px;color:#a7a0a0;line-height:1.6}.side-column{display:flex;flex-direction:column;gap:13px}.panel{padding:16px}.panel-title{font-size:9px;color:#a0a8ba;display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.live-dot{width:6px;height:6px;margin:0}.operator-row{display:flex;align-items:center;gap:10px}.avatar{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font:13px 'DM Mono'}.avatar-you{background:#183432;color:var(--cyan);border:1px solid #38645d}.avatar-rival{background:#292342;color:#b8aaff;border:1px solid #514779}.operator-info{display:flex;flex-direction:column;gap:3px;flex:1}.operator-info strong{font-size:10px;letter-spacing:.04em}.operator-info small{font-size:9px;color:#8f96a9}.operator-score{font:17px 'DM Mono';color:#edf0f7}.operator-score small{display:block;font-size:7px;color:#828a9e;text-align:right}.operator-stats{display:grid;grid-template-columns:repeat(3,1fr);padding:12px 0 14px 44px;border-bottom:1px solid var(--line);margin-bottom:14px}.operator-stats div{display:flex;flex-direction:column;gap:5px}.operator-stats small{font-size:7px;color:#828a9e}.operator-stats b{font:11px 'DM Mono';color:#dce2ef}.rival-row{margin-top:1px}.feed-count{color:var(--cyan);font-size:8px}.feed-list{display:flex;flex-direction:column;gap:12px}.feed-item{display:flex;gap:10px;align-items:flex-start}.feed-marker{width:5px;height:5px;flex:none;border-radius:50%;background:#9c8cff;margin-top:5px;box-shadow:0 0 8px #9c8cff66}.feed-item p{margin:0;color:#aeb4c3;font-size:10px;line-height:1.6}.objective-panel h3{font-size:15px;margin:0 0 7px}.objective-panel p{font-size:10px;line-height:1.7;color:#9299ab;margin:0 0 15px}.progress-track{height:4px;background:#272e40;border-radius:5px;overflow:hidden;margin-bottom:9px}.progress-track span{height:100%;display:block;background:var(--cyan);transition:width .2s}.objective-panel>small{font-size:7px;color:#81899d}.winner-panel{border:1px solid #68e0d077;background:#142b2a;border-radius:10px;padding:15px;display:flex;align-items:center;gap:9px;color:var(--cyan)}.winner-panel strong{font:11px 'DM Mono';flex:1}.winner-panel button{background:transparent;border:1px solid #68e0d077;color:var(--cyan);border-radius:5px;padding:7px;font:9px 'DM Mono';cursor:pointer}footer{border-top:1px solid var(--line);padding:20px 0 25px;display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap;color:#697185;font-size:8px}@media(max-width:850px){.shell{padding:0 22px}.game-layout{grid-template-columns:1fr}.side-column{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.operator-panel{grid-row:span 2}}@media(max-width:540px){.shell{padding:0 15px}.topbar{height:64px}.network-pill{font-size:8px;padding:7px}.hero{padding:48px 0 34px}.hero-meta{gap:12px}.action-grid{grid-template-columns:repeat(2,1fr)}.side-column{display:flex}.facility{padding:12px}.map-grid{gap:4px}.sector{aspect-ratio:1.15}.map-legend{gap:10px}footer{line-height:1.7}}
++
++
++.wallet-panel { margin: 0 0 28px; padding: 22px; border: 1px solid rgba(123, 147, 167, .2); border-radius: 14px; background: rgba(10, 18, 27, .82); }
++.wallet-panel-heading, .wallet-controls { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
++.wallet-panel-heading h2 { margin: 5px 0 0; font-size: 20px; }
++.wallet-network { color: #e0b56c; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
++.wallet-network-live { color: #75d6a0; }
++.wallet-controls { margin-top: 18px; justify-content: flex-start; }
++.wallet-connect, .wallet-action { border: 1px solid #b88d4f; border-radius: 7px; padding: 11px 15px; color: #f5dfb8; background: rgba(184, 141, 79, .12); font: inherit; font-size: 11px; letter-spacing: .1em; cursor: pointer; }
++.wallet-action.secondary { border-color: rgba(123, 147, 167, .4); color: #c2d0da; background: transparent; }
++.wallet-connect:disabled, .wallet-action:disabled { opacity: .55; cursor: wait; }
++.wallet-match-input { display: grid; gap: 5px; color: #91a4b2; font-size: 9px; letter-spacing: .12em; }
++.wallet-match-input input { width: 100px; padding: 10px; border: 1px solid rgba(123, 147, 167, .3); border-radius: 6px; color: #f3f6f8; background: #101c28; font: inherit; }
++.wallet-status { margin: 14px 0 0; color: #d4e0e8; font-size: 12px; overflow-wrap: anywhere; }
++.wallet-note { margin: 9px 0 0; color: #8295a3; font-size: 11px; line-height: 1.6; }
+diff --git a/src/ui/WalletPanel.tsx b/src/ui/WalletPanel.tsx
+index cf9dc22..be6f15f 100644
+--- a/src/ui/WalletPanel.tsx
++++ b/src/ui/WalletPanel.tsx
+@@ -27,7 +27,7 @@ export default function WalletPanel() {
+     }
+     setBusy(true);
+     try {
+-      const provider = new BrowserProvider(window.ethereum);
++      const provider = new BrowserProvider(window.ethereum as ConstructorParameters<typeof BrowserProvider>[0]);
+       await provider.send('eth_requestAccounts', []);
+       const signer = await provider.getSigner();
+       const chain = await provider.getNetwork();
+@@ -54,7 +54,7 @@ export default function WalletPanel() {
+     }
+     setBusy(true);
+     try {
+-      const provider = new BrowserProvider(window.ethereum);
++      const provider = new BrowserProvider(window.ethereum as ConstructorParameters<typeof BrowserProvider>[0]);
+       const chain = await provider.getNetwork();
+       if (chain.chainId !== SEPOLIA_CHAIN_ID) throw new Error('Please switch your wallet to Sepolia.');
+       const signer = await provider.getSigner();
+@@ -64,12 +64,13 @@ export default function WalletPanel() {
+         : await game.joinMatch(BigInt(matchId));
+       setStatus(`Transaction submitted: ${tx.hash}`);
+       const receipt = await tx.wait();
++      if (!receipt) throw new Error('Transaction receipt was not returned by the wallet provider.');
+       if (action === 'create') {
+         const created = receipt.logs
+-          .map((log: { topics: string[]; data: string }) => {
++          .map((log) => {
+             try { return game.interface.parseLog(log); } catch { return null; }
+           })
+-          .find((event: { name: string } | null) => event?.name === 'MatchCreated');
++          .find((event) => event?.name === 'MatchCreated');
+         if (created) setMatchId(String(created.args.matchId));
+       }
+       setStatus(`${action === 'create' ? 'Match created' : 'Joined match'} in transaction ${receipt.hash}`);
+diff --git a/src/vite-env.d.ts b/src/vite-env.d.ts
+new file mode 100644
+index 0000000..11f02fe
+--- /dev/null
++++ b/src/vite-env.d.ts
+@@ -0,0 +1 @@
++/// <reference types="vite/client" />

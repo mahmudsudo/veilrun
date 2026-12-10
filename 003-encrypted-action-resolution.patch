@@ -1,0 +1,266 @@
+diff --git a/packages/contracts/README.md b/packages/contracts/README.md
+index 1509d18..c115de3 100644
+--- a/packages/contracts/README.md
++++ b/packages/contracts/README.md
+@@ -21,7 +21,9 @@ The test suite uses the FHEVM Hardhat plugin's local mock environment. It verifi
+ 
+ ## Current contract scope
+ 
+-Patch 002 establishes match creation, joining, encrypted action submission, player-scoped access to a player's own action, and a five-round lifecycle. The contract intentionally does not yet resolve action semantics or compute scores. Those arrive in subsequent patches.
++Patch 002 establishes match creation, joining, encrypted action submission, player-scoped access to a player's own action, and a five-round lifecycle. Patch 003 adds encrypted action comparisons and private scoring. Action codes are `0` Infiltrate, `1` Steal, `2` Sabotage, `3` Scan, `4` Evade, and `5` Extract. Steal earns 10 points unless the rival sabotages; Sabotage earns 8 points when it catches a rival stealing; Extract earns 15 points unless the rival sabotages. Other valid actions earn zero. Encrypted action values outside 0-5 earn zero points for their submitter. Scores and per-round points are encrypted and only the corresponding player is granted decryption permission.
++
++The current scoring rules are a small, testable foundation for the game. They are not yet the complete facility-map, movement, trap-placement, loot, or extraction simulation.
+ 
+ ## Security notes
+ 
+diff --git a/packages/contracts/contracts/VeilrunGame.sol b/packages/contracts/contracts/VeilrunGame.sol
+index 01e1a9d..c66050c 100644
+--- a/packages/contracts/contracts/VeilrunGame.sol
++++ b/packages/contracts/contracts/VeilrunGame.sol
+@@ -1,15 +1,24 @@
+ // SPDX-License-Identifier: BSD-3-Clause-Clear
+ pragma solidity ^0.8.28;
+ 
+-import { FHE, euint8, externalEuint8 } from "@fhevm/solidity/lib/FHE.sol";
++import { FHE, ebool, euint8, euint16, externalEuint8 } from "@fhevm/solidity/lib/FHE.sol";
+ import { ZamaEthereumConfig } from "@fhevm/solidity/config/ZamaConfig.sol";
+ 
+ /// @title VEILRUN confidential match coordinator
+-/// @notice Patch 002 stores each player's submitted action as an FHE ciphertext.
+-/// @dev Action resolution and encrypted scoring are intentionally added in later patches.
++/// @notice Stores private player actions and resolves each round without revealing them.
++/// @dev Patch 003 adds encrypted action comparisons and player-private scoring.
+ contract VeilrunGame is ZamaEthereumConfig {
+     uint8 public constant MAX_ROUNDS = 5;
+ 
++    // Encrypted action codes submitted by clients:
++    // 0 Infiltrate, 1 Steal, 2 Sabotage, 3 Scan, 4 Evade, 5 Extract.
++    uint8 public constant ACTION_INFILTRATE = 0;
++    uint8 public constant ACTION_STEAL = 1;
++    uint8 public constant ACTION_SABOTAGE = 2;
++    uint8 public constant ACTION_SCAN = 3;
++    uint8 public constant ACTION_EVADE = 4;
++    uint8 public constant ACTION_EXTRACT = 5;
++
+     enum MatchStatus {
+         None,
+         WaitingForOpponent,
+@@ -29,11 +38,14 @@ contract VeilrunGame is ZamaEthereumConfig {
+     uint256 public nextMatchId = 1;
+     mapping(uint256 => MatchInfo) private _matches;
+     mapping(uint256 => mapping(address => mapping(uint8 => euint8))) private _actions;
++    mapping(uint256 => mapping(address => euint16)) private _scores;
++    mapping(uint256 => mapping(address => mapping(uint8 => euint16))) private _roundPoints;
+ 
+     event MatchCreated(uint256 indexed matchId, address indexed creator);
+     event PlayerJoined(uint256 indexed matchId, address indexed opponent);
+     event ActionSubmitted(uint256 indexed matchId, uint8 indexed round, address indexed player);
+     event RoundAdvanced(uint256 indexed matchId, uint8 newRound);
++    event RoundResolved(uint256 indexed matchId, uint8 indexed round);
+     event MatchResolved(uint256 indexed matchId);
+ 
+     error MatchNotFound();
+@@ -53,6 +65,10 @@ contract VeilrunGame is ZamaEthereumConfig {
+             creatorSubmitted: false,
+             opponentSubmitted: false
+         });
++        euint16 initialScore = FHE.asEuint16(0);
++        _scores[matchId][msg.sender] = initialScore;
++        FHE.allowThis(initialScore);
++        FHE.allow(initialScore, msg.sender);
+         emit MatchCreated(matchId, msg.sender);
+     }
+ 
+@@ -64,6 +80,10 @@ contract VeilrunGame is ZamaEthereumConfig {
+ 
+         game.opponent = msg.sender;
+         game.status = MatchStatus.Active;
++        euint16 initialScore = FHE.asEuint16(0);
++        _scores[matchId][msg.sender] = initialScore;
++        FHE.allowThis(initialScore);
++        FHE.allow(initialScore, msg.sender);
+         emit PlayerJoined(matchId, msg.sender);
+     }
+ 
+@@ -101,14 +121,16 @@ contract VeilrunGame is ZamaEthereumConfig {
+         emit ActionSubmitted(matchId, game.currentRound, msg.sender);
+     }
+ 
+-    /// @notice Advance once both players have submitted their encrypted actions.
+-    /// @dev Round outcome computation is introduced in Patch 003/004.
++    /// @notice Resolve both encrypted actions and advance once both players have submitted.
++    /// @dev Scores and round points remain encrypted and are decryptable only by their owner.
+     function advanceRound(uint256 matchId) external {
+         MatchInfo storage game = _matches[matchId];
+         if (game.status == MatchStatus.None) revert MatchNotFound();
+         if (game.status != MatchStatus.Active) revert InvalidMatchStatus();
+         if (!game.creatorSubmitted || !game.opponentSubmitted) revert RoundNotReady();
+ 
++        _resolveRound(matchId, game);
++
+         if (game.currentRound == MAX_ROUNDS) {
+             game.status = MatchStatus.Resolved;
+             emit MatchResolved(matchId);
+@@ -121,6 +143,82 @@ contract VeilrunGame is ZamaEthereumConfig {
+         emit RoundAdvanced(matchId, game.currentRound);
+     }
+ 
++
++    /// @dev Computes scoring entirely over ciphertexts. Invalid action codes (6-255)
++    ///      produce zero points for that player and are never revealed.
++    function _resolveRound(uint256 matchId, MatchInfo storage game) private {
++        uint8 round = game.currentRound;
++        euint8 creatorAction = _actions[matchId][game.creator][round];
++        euint8 opponentAction = _actions[matchId][game.opponent][round];
++
++        euint16 creatorPoints = _calculatePoints(creatorAction, opponentAction);
++        euint16 opponentPoints = _calculatePoints(opponentAction, creatorAction);
++
++        _recordPoints(matchId, game.creator, round, creatorPoints);
++        _recordPoints(matchId, game.opponent, round, opponentPoints);
++
++        emit RoundResolved(matchId, round);
++    }
++
++    /// @dev Rules: Steal earns 10 unless the opponent sabotages; Sabotage earns 8
++    ///      when it catches an opponent stealing; Extract earns 15 unless sabotaged.
++    ///      Other valid actions earn zero. All comparisons remain encrypted.
++    function _calculatePoints(euint8 ownAction, euint8 rivalAction) private returns (euint16) {
++        ebool validAction = FHE.le(ownAction, ACTION_EXTRACT);
++        ebool rivalSabotages = FHE.eq(rivalAction, ACTION_SABOTAGE);
++        ebool rivalSteals = FHE.eq(rivalAction, ACTION_STEAL);
++
++        ebool stealSucceeds = FHE.and(
++            FHE.eq(ownAction, ACTION_STEAL),
++            FHE.not(rivalSabotages)
++        );
++        ebool sabotageSucceeds = FHE.and(
++            FHE.eq(ownAction, ACTION_SABOTAGE),
++            rivalSteals
++        );
++        ebool extractionSucceeds = FHE.and(
++            FHE.eq(ownAction, ACTION_EXTRACT),
++            FHE.not(rivalSabotages)
++        );
++
++        euint16 zero = FHE.asEuint16(0);
++        euint16 stealPoints = FHE.select(stealSucceeds, FHE.asEuint16(10), zero);
++        euint16 sabotagePoints = FHE.select(sabotageSucceeds, FHE.asEuint16(8), zero);
++        euint16 extractionPoints = FHE.select(extractionSucceeds, FHE.asEuint16(15), zero);
++        euint16 rawPoints = FHE.add(FHE.add(stealPoints, sabotagePoints), extractionPoints);
++
++        return FHE.select(validAction, rawPoints, zero);
++    }
++
++    function _recordPoints(uint256 matchId, address player, uint8 round, euint16 points) private {
++        // Grant the contract permission before using this intermediate ciphertext again.
++        FHE.allowThis(points);
++        euint16 newScore = FHE.add(_scores[matchId][player], points);
++        _roundPoints[matchId][player][round] = points;
++        _scores[matchId][player] = newScore;
++
++        FHE.allowThis(points);
++        FHE.allow(points, player);
++        FHE.allowThis(newScore);
++        FHE.allow(newScore, player);
++    }
++
++    /// @notice Return the caller's encrypted cumulative score.
++    function getMyScore(uint256 matchId) external view returns (euint16) {
++        MatchInfo storage game = _matches[matchId];
++        if (game.status == MatchStatus.None) revert MatchNotFound();
++        if (msg.sender != game.creator && msg.sender != game.opponent) revert NotMatchPlayer();
++        return _scores[matchId][msg.sender];
++    }
++
++    /// @notice Return the caller's encrypted points for a resolved round.
++    function getMyRoundPoints(uint256 matchId, uint8 round) external view returns (euint16) {
++        MatchInfo storage game = _matches[matchId];
++        if (game.status == MatchStatus.None) revert MatchNotFound();
++        if (msg.sender != game.creator && msg.sender != game.opponent) revert NotMatchPlayer();
++        return _roundPoints[matchId][msg.sender][round];
++    }
++
+     /// @notice Read public match metadata. No encrypted action value is exposed here.
+     function getMatchInfo(uint256 matchId) external view returns (MatchInfo memory) {
+         if (_matches[matchId].status == MatchStatus.None) revert MatchNotFound();
+diff --git a/packages/contracts/test/VeilrunGame.ts b/packages/contracts/test/VeilrunGame.ts
+index dffef14..ddcf334 100644
+--- a/packages/contracts/test/VeilrunGame.ts
++++ b/packages/contracts/test/VeilrunGame.ts
+@@ -80,4 +80,75 @@ describe("VeilrunGame — confidential match foundation", function () {
+       game.connect(mallory).submitAction(2, encrypted.handles[0], encrypted.inputProof),
+     ).to.be.reverted;
+   });
++
++  async function submitEncryptedAction(matchId: number, player: HardhatEthersSigner, action: number) {
++    const input = hre.fhevm.createEncryptedInput(gameAddress, player.address);
++    input.add8(action);
++    const encrypted = await input.encrypt();
++    await (await game.connect(player).submitAction(matchId, encrypted.handles[0], encrypted.inputProof)).wait();
++  }
++
++  async function decryptScore(matchId: number, player: HardhatEthersSigner): Promise<bigint> {
++    const handle = await game.connect(player).getMyScore(matchId);
++    const clear = await hre.fhevm.userDecryptEuint(
++      FhevmType.euint16,
++      handle,
++      gameAddress,
++      player as unknown as ethers.Signer,
++    );
++    return BigInt(clear);
++  }
++
++  it("resolves steal versus sabotage without revealing either action", async function () {
++    const [alice, bob] = await hre.ethers.getSigners();
++    await (await game.connect(alice).createMatch()).wait(); // match 3
++    await (await game.connect(bob).joinMatch(3)).wait();
++
++    await submitEncryptedAction(3, alice, 1); // Steal
++    await submitEncryptedAction(3, bob, 2); // Sabotage
++    await (await game.connect(alice).advanceRound(3)).wait();
++
++    expect(await decryptScore(3, alice)).to.equal(0n);
++    expect(await decryptScore(3, bob)).to.equal(8n);
++
++    const alicePointsHandle = await game.connect(alice).getMyRoundPoints(3, 1);
++    const alicePoints = await hre.fhevm.userDecryptEuint(
++      FhevmType.euint16,
++      alicePointsHandle,
++      gameAddress,
++      alice as unknown as ethers.Signer,
++    );
++    expect(BigInt(alicePoints)).to.equal(0n);
++  });
++
++  it("awards encrypted steal and extraction points when not sabotaged", async function () {
++    const [alice, bob] = await hre.ethers.getSigners();
++    await (await game.connect(alice).createMatch()).wait(); // match 4
++    await (await game.connect(bob).joinMatch(4)).wait();
++
++    await submitEncryptedAction(4, alice, 1); // Steal
++    await submitEncryptedAction(4, bob, 4); // Evade
++    await (await game.advanceRound(4)).wait();
++    expect(await decryptScore(4, alice)).to.equal(10n);
++
++    // A second round verifies cumulative encrypted scoring and extraction rules.
++    await submitEncryptedAction(4, alice, 5); // Extract
++    await submitEncryptedAction(4, bob, 4); // Evade
++    await (await game.advanceRound(4)).wait();
++    expect(await decryptScore(4, alice)).to.equal(25n);
++    expect(await decryptScore(4, bob)).to.equal(0n);
++  });
++
++  it("gives zero points for an out-of-range encrypted action", async function () {
++    const [alice, bob] = await hre.ethers.getSigners();
++    await (await game.connect(alice).createMatch()).wait(); // match 5
++    await (await game.connect(bob).joinMatch(5)).wait();
++
++    await submitEncryptedAction(5, alice, 255);
++    await submitEncryptedAction(5, bob, 4);
++    await (await game.advanceRound(5)).wait();
++
++    expect(await decryptScore(5, alice)).to.equal(0n);
++    expect(await decryptScore(5, bob)).to.equal(0n);
++  });
+ });
