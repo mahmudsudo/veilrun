@@ -363,11 +363,24 @@ export default function WalletPanel() {
       if ((isCreator && info.creatorSubmitted) || (isOpponent && info.opponentSubmitted)) throw new Error("You have already submitted an action for this round. Wait for the other player and round resolution.");
       setStatus('Preparing the Zama encryption client…');
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus('Encrypting your selected action locally. Keep this tab open; no action plaintext is sent to the chain…');
-      const encrypted = await Promise.race([
-        sdk.encrypt({ values: [{ value: BigInt(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }, { timeout: 120000 }),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('Local encryption is taking longer than 90 seconds. No transaction was sent. Check the browser console/network connection, then retry.')), 90000)),
-      ]);
+      setStatus('Encrypting your selected action locally. First-time setup may load the FHE runtime and encryption key; keep this tab open. No action plaintext is sent to the chain…');
+      const encryptionAbort = new AbortController();
+      let encryptionTimer = 0;
+      const encryptionTimeout = new Promise<never>((_, reject) => {
+        encryptionTimer = window.setTimeout(() => {
+          encryptionAbort.abort();
+          reject(new Error('Encryption exceeded 90 seconds. No transaction was sent. The relayer request was cancelled where supported; check the browser console/network connection, then retry.'));
+        }, 90000);
+      });
+      let encrypted;
+      try {
+        encrypted = await Promise.race([
+          sdk.encrypt({ values: [{ value: BigInt(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }, { timeout: 120000, signal: encryptionAbort.signal }),
+          encryptionTimeout,
+        ]);
+      } finally {
+        window.clearTimeout(encryptionTimer);
+      }
       if (!encrypted?.encryptedValues?.[0] || !encrypted.inputProof) throw new Error('The encryption service returned an incomplete ciphertext/proof. No transaction was sent.');
       setStatus('Encryption complete. Waiting for wallet approval to submit the encrypted action…');
       const tx = await contract.submitAction(BigInt(matchId), encrypted.encryptedValues[0], encrypted.inputProof);
