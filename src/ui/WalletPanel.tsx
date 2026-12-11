@@ -364,23 +364,24 @@ export default function WalletPanel() {
       if ((isCreator && info.creatorSubmitted) || (isOpponent && info.opponentSubmitted)) throw new Error("You have already submitted an action for this round. Wait for the other player and round resolution.");
       setStatus('Preparing the Zama encryption client…');
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus('Encrypting your selected action locally. First-time setup may load the FHE runtime and encryption key; keep this tab open. No action plaintext is sent to the chain…');
-      const encryptionAbort = new AbortController();
-      let encryptionTimer = 0;
-      const encryptionTimeout = new Promise<never>((_, reject) => {
-        encryptionTimer = window.setTimeout(() => {
-          encryptionAbort.abort();
-          reject(new Error('Encryption exceeded 90 seconds. No transaction was sent. The relayer request was cancelled where supported; check the browser console/network connection, then retry.'));
-        }, 90000);
-      });
+      setStatus('Preparing the FHE runtime and public encryption key. First-time setup can take several minutes; keep this tab open. No action plaintext is sent to the chain…');
+      // Zama's per-request timeout does not cover its one-time initialization
+      // (chain metadata, ~50 MB public key download, and WASM startup). Do not
+      // race that initialization with an application-level timeout: doing so
+      // abandons a live SDK operation and makes a healthy first run look failed.
+      let slowNoticeTimer = 0;
+      const slowNotice = window.setTimeout(() => {
+        setStatus('Zama is still initializing or generating the encrypted proof. No transaction has been sent yet. Check the browser console for [RelayerAsyncRequest] diagnostics; do not refresh while this is running.');
+      }, 90000);
+      slowNoticeTimer = slowNotice;
       let encrypted: Awaited<ReturnType<typeof sdk.encrypt>>;
       try {
-        encrypted = await Promise.race([
-          sdk.encrypt({ values: [{ value: BigInt(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }, { timeout: 120000, signal: encryptionAbort.signal }),
-          encryptionTimeout,
-        ]);
+        encrypted = await sdk.encrypt(
+          { values: [{ value: BigInt(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account },
+          { timeout: 120000 },
+        );
       } finally {
-        window.clearTimeout(encryptionTimer);
+        window.clearTimeout(slowNoticeTimer);
       }
       if (!encrypted?.encryptedValues?.[0] || !encrypted.inputProof) throw new Error('The encryption service returned an incomplete ciphertext/proof. No transaction was sent.');
       setStatus('Encryption complete. Waiting for wallet approval to submit the encrypted action…');
