@@ -279,7 +279,7 @@ export default function WalletPanel() {
     setBusy(true);
     try {
       if (!account) throw new Error("Connect your wallet first.");
-      if (!/^\\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error("Enter a valid positive match ID.");
+      if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error("Enter a valid positive match ID.");
       const contract = await getContract();
       const info = readMatch(await contract.getMatchInfo(BigInt(matchId)));
       setMatchInfo(info);
