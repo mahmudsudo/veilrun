@@ -365,7 +365,7 @@ export default function WalletPanel() {
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
       setStatus('Encrypting your selected action locally. Keep this tab open; no action plaintext is sent to the chain…');
       const encrypted = await Promise.race([
-        sdk.encrypt({ values: [{ value: Number(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }),
+        sdk.encrypt({ values: [{ value: BigInt(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }, { timeout: 120000 }),
         new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('Local encryption is taking longer than 90 seconds. No transaction was sent. Check the browser console/network connection, then retry.')), 90000)),
       ]);
       if (!encrypted?.encryptedValues?.[0] || !encrypted.inputProof) throw new Error('The encryption service returned an incomplete ciphertext/proof. No transaction was sent.');
