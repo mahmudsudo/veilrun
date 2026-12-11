@@ -109,7 +109,7 @@ export default function WalletPanel() {
   // Keep both players' views in sync without requiring a manual page refresh.
   // Contract events provide fast updates; polling is the recovery path for missed events.
   useEffect(() => {
-    if (!account || !/^\\d+$/.test(matchId) || BigInt(matchId) < 1n || !window.ethereum) return;
+    if (!account || !/^\d+$/.test(matchId) || BigInt(matchId) < 1n || !window.ethereum) return;
     let active = true;
     let interval: ReturnType<typeof setInterval> | undefined;
     const id = BigInt(matchId);
