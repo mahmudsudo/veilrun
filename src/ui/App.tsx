@@ -38,21 +38,21 @@ export default function App() {
     <main className="shell">
       <header className="topbar">
         <a className="brand" href="#top"><span className="brand-mark"><Eye size={19}/></span><span>VEIL<span className="brand-accent">RUN</span></span></a>
-        <div className="network-pill"><span className="pulse"/> LOCAL SIMULATION <span className="divider-dot">·</span> NOT ON-CHAIN</div>
+        <div className="network-pill"><span className="pulse"/> LOCAL SOLO SANDBOX <span className="divider-dot">·</span> NOT THE ON-CHAIN MATCH</div>
         <button className="icon-button" onClick={reset} aria-label="Restart match" title="Restart match"><RotateCcw size={17}/></button>
       </header>
 
       <section className="hero" id="top">
         <div className="eyebrow"><span/> CONFIDENTIAL TACTICAL OPERATIONS</div>
         <h1>THE HEIST<br/><em>NOBODY CAN SEE.</em></h1>
-        <p className="hero-copy">Two operators. One secure facility. Every move is a secret — until the round resolves.</p>
+        <p className="hero-copy">Two operators. One secure facility. Every move is a secret — until the round resolves. This board is a local solo simulation; use the Sepolia lobby below for real two-wallet matches.</p>
         <div className="hero-meta"><span><LockKeyhole size={14}/> PRIVATE BY DESIGN</span><span><Crosshair size={14}/> SIMULTANEOUS STRATEGY</span><span><Activity size={14}/> ROUND {Math.min(state.round, state.maxRounds)} / {state.maxRounds}</span></div>
       </section>
 
       <WalletPanel />
       <section className="game-layout">
         <div className="main-column">
-          <div className="section-heading"><div><span className="kicker">LIVE OPERATION</span><h2>Facility overview</h2></div><span className="status-tag">{state.status === 'finished' ? 'MATCH COMPLETE' : 'OPERATION ACTIVE'}</span></div>
+          <div className="section-heading"><div><span className="kicker">LOCAL SANDBOX · SIMULATED OPPONENT</span><h2>Facility overview</h2></div><span className="status-tag">{state.status === 'finished' ? 'MATCH COMPLETE' : 'OPERATION ACTIVE'}</span></div>
           <div className="facility">
             <div className="facility-top"><span>BLACKSITE / SECTOR MAP</span><span>SECURITY LEVEL <b>04</b></span></div>
             <div className="map-grid">
@@ -74,7 +74,7 @@ export default function App() {
             </button>; })}
           </div>
           <button className="submit-button" onClick={submitAction} disabled={locked || state.status === 'finished'}><LockKeyhole size={17}/>{state.status === 'finished' ? 'OPERATION COMPLETE' : 'LOCK IN SECRET ACTION'}<span>→</span></button>
-          <p className="disclaimer">Prototype note: this first milestone simulates the round locally. Actions are not encrypted or submitted to a blockchain yet.</p>
+          <p className="disclaimer">LOCAL SANDBOX ONLY: this board plays against a scripted local opponent. Its actions, scores, winner and restart are not connected to your Sepolia wallet or on-chain match. For multiplayer, create or join a match in the Sepolia confidential match panel above.</p>
         </div>
 
         <aside className="side-column">
