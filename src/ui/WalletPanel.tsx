@@ -259,22 +259,6 @@ export default function WalletPanel() {
     finally { setBusy(false); }
   }
 
-  async function runTransaction(label: string, operation: (contract: Contract) => Promise<any>) {
-    setBusy(true);
-    try {
-      if (!account) throw new Error('Connect your wallet first.');
-      if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid positive match ID.');
-      const contract = await getContract();
-      const tx = await operation(contract);
-      setStatus(`${label}: transaction submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
-      const receipt = await tx.wait();
-      if (!receipt || receipt.status !== 1) throw new Error(`${label} transaction failed.`);
-      setStatus(`${label}: confirmed in block ${receipt.blockNumber}.`);
-      await refreshMatch(matchId);
-    } catch (error) { setStatus(`${label} failed: ${errorMessage(error)}`); }
-    finally { setBusy(false); }
-  }
-
   async function advanceRound() {
     setBusy(true);
     try {
