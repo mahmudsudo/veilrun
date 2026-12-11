@@ -287,12 +287,13 @@ export default function WalletPanel() {
         }
       }
       if (!createdId) throw new Error(`Transaction confirmed (${tx.hash}), but its MatchCreated event could not be verified. Your match ID was not guessed. Open the transaction on Sepolia Etherscan and retry loading the match from its event.`);
+      // Preserve the confirmed, event-derived ID even if the follow-up RPC read is flaky.
+      setMatchId(createdId);
+      updateMatchUrl(createdId);
       const info = readMatch(await contract.getMatchInfo(BigInt(createdId)));
       if (info.creator.toLowerCase() !== account.toLowerCase() || info.status !== 1n) {
         throw new Error(`Match #${createdId} was emitted but its on-chain creator/status did not validate. Transaction: ${tx.hash}`);
       }
-      setMatchId(createdId);
-      updateMatchUrl(createdId);
       setMatchInfo(info);
       setStatus(`Match #${createdId} created successfully in block ${receipt.blockNumber}. Share the match link with your opponent.`);
     } catch (error) { setStatus(errorMessage(error)); }
@@ -372,7 +373,7 @@ export default function WalletPanel() {
           reject(new Error('Encryption exceeded 90 seconds. No transaction was sent. The relayer request was cancelled where supported; check the browser console/network connection, then retry.'));
         }, 90000);
       });
-      let encrypted;
+      let encrypted: Awaited<ReturnType<typeof sdk.encrypt>>;
       try {
         encrypted = await Promise.race([
           sdk.encrypt({ values: [{ value: BigInt(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }, { timeout: 120000, signal: encryptionAbort.signal }),
