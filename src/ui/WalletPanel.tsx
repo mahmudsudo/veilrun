@@ -256,12 +256,42 @@ export default function WalletPanel() {
     finally { setBusy(false); }
   }
 
+  async function advanceRound() {
+    setBusy(true);
+    try {
+      if (!account) throw new Error("Connect your wallet first.");
+      if (!/^\\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error("Enter a valid positive match ID.");
+      const contract = await getContract();
+      const info = readMatch(await contract.getMatchInfo(BigInt(matchId)));
+      setMatchInfo(info);
+      if (info.status !== 2n) throw new Error("This match is not active.");
+      if (!info.creatorSubmitted || !info.opponentSubmitted) throw new Error("Both players must submit an encrypted action before the round can be resolved.");
+      const tx = await contract.advanceRound(BigInt(matchId));
+      setStatus("Resolve round transaction submitted (" + tx.hash + "). Waiting for Sepolia confirmation…");
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) throw new Error("Resolve round transaction failed.");
+      const updated = readMatch(await contract.getMatchInfo(BigInt(matchId)));
+      setMatchInfo(updated);
+      setStatus(updated.status === 3n
+        ? "Match #" + matchId + " is resolved after round 5. Decrypt your private stats to view your own final score; scores are not publicly revealed."
+        : "Round resolved. Match #" + matchId + " advanced to round " + updated.currentRound + ". Both players can submit their next encrypted action.");
+    } catch (error) { setStatus("Resolve round failed: " + errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+
   async function submitEncryptedAction() {
     setBusy(true);
     try {
       if (!account) throw new Error('Connect your wallet first.');
       if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid positive match ID.');
       const contract = await getContract();
+      const info = readMatch(await contract.getMatchInfo(BigInt(matchId)));
+      setMatchInfo(info);
+      if (info.status !== 2n) throw new Error("The match is not active yet. The second player must join before actions can be submitted.");
+      const isCreator = info.creator.toLowerCase() === account.toLowerCase();
+      const isOpponent = info.opponent.toLowerCase() === account.toLowerCase();
+      if (!isCreator && !isOpponent) throw new Error("The connected wallet is not a player in this match.");
+      if ((isCreator && info.creatorSubmitted) || (isOpponent && info.opponentSubmitted)) throw new Error("You have already submitted an action for this round. Wait for the other player and round resolution.");
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
       setStatus('Encrypting your selected action locally…');
       const encrypted = await sdk.encrypt({ values: [{ value: Number(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account });
@@ -338,10 +368,10 @@ export default function WalletPanel() {
       <div className="wallet-controls wallet-controls-game">
         <label className="wallet-match-input">SECRET ACTION<select value={action} onChange={(event) => setAction(event.target.value)}>{ACTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <button className="wallet-action" onClick={submitEncryptedAction} disabled={busy || !account || !matchId}>ENCRYPT & SUBMIT</button>
-        <button className="wallet-action secondary" onClick={() => runTransaction('Resolve round', (contract) => contract.advanceRound(BigInt(matchId)))} disabled={busy || !account || !matchId}>RESOLVE ROUND</button>
+        <button className="wallet-action secondary" onClick={advanceRound} disabled={busy || !account || !matchId || !matchInfo || matchInfo.status !== 2n || !matchInfo.creatorSubmitted || !matchInfo.opponentSubmitted}>RESOLVE ROUND</button>
         <button className="wallet-action secondary" onClick={decryptPrivateState} disabled={busy || !account || !matchId}>DECRYPT MY STATS</button>
       </div>
-      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Match #{matchId}</span><span>Creator: {shortAddress(matchInfo.creator)}</span><span>Opponent: {shortAddress(matchInfo.opponent)}</span><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span></div>}
+      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Match #{matchId}</span><span>Creator: {shortAddress(matchInfo.creator)}</span><span>Opponent: {shortAddress(matchInfo.opponent)}</span><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span><span>{matchInfo.status === 3n ? 'Final scores remain private to each player.' : matchInfo.status === 2n && matchInfo.creatorSubmitted && matchInfo.opponentSubmitted ? 'Both actions submitted — resolve this round.' : matchInfo.status === 2n ? 'Waiting for both encrypted actions.' : 'Waiting for second player to join.'}</span></div>}
       <p className="wallet-status" role="status" aria-live="polite">{status}</p>
       <p className="wallet-status" role="status">{privateResult}</p>
       <p className="wallet-note">On-chain matches are two-player. Match IDs are generated by the contract. Create a match, copy its invitation link, and share it; the second player can also find open matches in the lobby. Actions are encrypted in the browser and submitted with their proof. The four-operator sandbox remains local-only.</p>
