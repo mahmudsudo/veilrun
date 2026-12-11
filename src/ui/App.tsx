@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { Activity, ArrowUpRight, Crosshair, Eye, LockKeyhole, Radar, RotateCcw, Shield, Skull, Sparkles, Vault } from 'lucide-react';
 import { createInitialState, getWinner, resolveRound } from '../game/engine';
 import { ACTIONS, ACTION_DESCRIPTIONS, ACTION_LABELS, type Action, type GameState } from '../game/types';
+import WalletPanel from './WalletPanel';
+import SquadPreview from './SquadPreview';
 
 const actionIcons = { infiltrate: ArrowUpRight, steal: Vault, sabotage: Skull, scan: Radar, evade: Shield, extract: LockKeyhole };
 
@@ -47,6 +49,7 @@ export default function App() {
         <div className="hero-meta"><span><LockKeyhole size={14}/> PRIVATE BY DESIGN</span><span><Crosshair size={14}/> SIMULTANEOUS STRATEGY</span><span><Activity size={14}/> ROUND {Math.min(state.round, state.maxRounds)} / {state.maxRounds}</span></div>
       </section>
 
+      <WalletPanel />
       <section className="game-layout">
         <div className="main-column">
           <div className="section-heading"><div><span className="kicker">LIVE OPERATION</span><h2>Facility overview</h2></div><span className="status-tag">{state.status === 'finished' ? 'MATCH COMPLETE' : 'OPERATION ACTIVE'}</span></div>
@@ -88,6 +91,7 @@ export default function App() {
           {winner && <div className="winner-panel"><Sparkles size={18}/><strong>{winner === 'draw' ? 'MATCH DRAW' : winner === 'ghost' ? 'YOU WIN' : 'CIPHER-09 WINS'}</strong><button onClick={reset}>RUN IT BACK</button></div>}
         </aside>
       </section>
+      <SquadPreview />
       <footer><span>VEILRUN © 2026</span><span>BUILT FOR THE ZAMA CONFIDENTIAL GAMING CHALLENGE</span><span>PROTOTYPE 0.1.0</span></footer>
     </main>
   );

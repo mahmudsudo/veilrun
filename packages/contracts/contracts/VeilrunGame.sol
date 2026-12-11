@@ -81,7 +81,6 @@ contract VeilrunGame is ZamaEthereumConfig {
         FHE.allow(initialScore, msg.sender);
         _initializeHealth(matchId, msg.sender);
         _initializeSecretMission(matchId, msg.sender);
-        _initializeSecretMission(matchId, msg.sender);
         emit MatchCreated(matchId, msg.sender);
     }
 
@@ -99,6 +98,7 @@ contract VeilrunGame is ZamaEthereumConfig {
         FHE.allowThis(initialScore);
         FHE.allow(initialScore, msg.sender);
         _initializeHealth(matchId, msg.sender);
+        _initializeSecretMission(matchId, msg.sender);
         emit PlayerJoined(matchId, msg.sender);
     }
 
