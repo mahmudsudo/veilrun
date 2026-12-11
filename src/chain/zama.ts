@@ -5,7 +5,7 @@ export type ZamaBrowserClient = {
     values: Array<{ value: number | bigint; type: 'euint8' | 'euint16' }>;
     contractAddress: string;
     userAddress: string;
-  }): Promise<{ encryptedValues: string[]; inputProof: string }>;
+  }, options?: { timeout?: number; signal?: AbortSignal }): Promise<{ encryptedValues: string[]; inputProof: string }>;
   decryption: {
     decryptValues(values: Array<{ encryptedValue: string; contractAddress: string }>): Promise<Record<string, bigint>>;
   };
