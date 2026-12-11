@@ -76,8 +76,27 @@ export default function WalletPanel() {
 
   useEffect(() => {
     const onPopState = () => setMatchId(initialMatchId());
+    const ethereum = window.ethereum;
+    const onAccountsChanged = (...args: unknown[]) => {
+      const accounts = Array.isArray(args[0]) ? args[0].map(String) : [];
+      setAccount(accounts[0] ?? '');
+      setMatchInfo(undefined);
+      setStatus(accounts[0] ? 'Wallet account changed. Refresh the match before continuing.' : 'Wallet disconnected. Connect a wallet to continue.');
+    };
+    const onChainChanged = (...args: unknown[]) => {
+      const chainId = String(args[0] ?? '').toLowerCase();
+      setNetwork(chainId === '0xaa36a7' ? 'Sepolia' : 'Wrong network');
+      setMatchInfo(undefined);
+      setStatus(chainId === '0xaa36a7' ? 'Network changed to Sepolia. Refresh the match before continuing.' : 'Wrong network selected. Switch MetaMask to Sepolia.');
+    };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    ethereum?.on?.('accountsChanged', onAccountsChanged);
+    ethereum?.on?.('chainChanged', onChainChanged);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      ethereum?.removeListener?.('accountsChanged', onAccountsChanged);
+      ethereum?.removeListener?.('chainChanged', onChainChanged);
+    };
   }, []);
 
   function updateMatchUrl(id: string) {
