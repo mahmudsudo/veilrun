@@ -38,11 +38,57 @@ export default function WalletPanel() {
   const [status, setStatus] = useState('Connect a wallet to create or join a Sepolia match.');
   const [busy, setBusy] = useState(false);
 
-  function getContract() {
-    if (!window.ethereum) throw new Error('No injected wallet found. Open this app in MetaMask or another EIP-1193 wallet.');
+  async function ensureSepolia() {
+    const ethereum = window.ethereum as Eip1193Provider | undefined;
+    if (!ethereum) throw new Error('No injected wallet found. Open this app in MetaMask or another EIP-1193 wallet.');
+
+    const sepoliaHex = '0xaa36a7';
+    let chainId = String(await ethereum.request({ method: 'eth_chainId' })).toLowerCase();
+    if (chainId !== sepoliaHex) {
+      try {
+        await ethereum.request({
+          method: 'wallet_switchEthereumChain',
+          params: [{ chainId: sepoliaHex }],
+        });
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error
+          ? Number((error as { code: unknown }).code)
+          : undefined;
+        if (code !== 4902) {
+          if (code === 4001) throw new Error('Network switch was rejected. Select Sepolia in MetaMask and try again.');
+          throw error;
+        }
+        await ethereum.request({
+          method: 'wallet_addEthereumChain',
+          params: [{
+            chainId: sepoliaHex,
+            chainName: 'Sepolia',
+            nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
+            rpcUrls: ['https://ethereum-sepolia.publicnode.com'],
+            blockExplorerUrls: ['https://sepolia.etherscan.io'],
+          }],
+        });
+        await ethereum.request({
+          method: 'wallet_switchEthereumChain',
+          params: [{ chainId: sepoliaHex }],
+        });
+      }
+    }
+
+    chainId = String(await ethereum.request({ method: 'eth_chainId' })).toLowerCase();
+    if (chainId !== sepoliaHex) throw new Error(`Wrong network (chain ${chainId}). Switch MetaMask to Sepolia before continuing.`);
+    setNetwork('Sepolia');
+  }
+
+  async function getContract() {
     if (!/^0x[0-9a-fA-F]{40}$/.test(CONTRACT_ADDRESS)) throw new Error('Set VITE_VEILRUN_CONTRACT_ADDRESS after deploying VeilrunGame.');
+    await ensureSepolia();
+    // Create a fresh provider only after MetaMask confirms the Sepolia switch.
     const provider = new BrowserProvider(window.ethereum as never);
-    return provider.getSigner().then((signer) => new Contract(CONTRACT_ADDRESS, ABI, signer));
+    const signer = await provider.getSigner();
+    const networkInfo = await provider.getNetwork();
+    if (networkInfo.chainId !== SEPOLIA_CHAIN_ID) throw new Error(`Signer is on chain ${networkInfo.chainId}; Sepolia (11155111) is required.`);
+    return new Contract(CONTRACT_ADDRESS, ABI, signer);
   }
 
   async function refreshMatch(id = matchId) {
@@ -64,11 +110,9 @@ export default function WalletPanel() {
     try {
       const provider = new BrowserProvider(window.ethereum as never);
       const accounts = await provider.send('eth_requestAccounts', []) as string[];
-      const networkInfo = await provider.getNetwork();
       if (!accounts[0]) throw new Error('Wallet did not return an account.');
       setAccount(accounts[0]);
-      setNetwork(networkInfo.chainId === SEPOLIA_CHAIN_ID ? 'Sepolia' : `Chain ${networkInfo.chainId}`);
-      if (networkInfo.chainId !== SEPOLIA_CHAIN_ID) throw new Error('Switch your wallet to Sepolia (chain ID 11155111).');
+      await ensureSepolia();
       await getZamaClient(window.ethereum as Eip1193Provider);
       setStatus('Wallet connected. Zama encryption client initialized on Sepolia.');
     } catch (error) { setStatus(errorMessage(error)); }
