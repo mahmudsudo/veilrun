@@ -24,7 +24,17 @@ export async function getZamaClient(provider: Eip1193Provider): Promise<ZamaBrow
   const config = createConfig({
     chains: [sepolia],
     ethereum: provider as never,
-    relayers: { [sepolia.id]: web() },
+    // Require the dedicated encryption worker so a broken worker setup fails
+    // clearly instead of silently falling back to expensive main-thread FHE.
+    // The first initialization resolves chain metadata, loads WASM, and fetches
+    // the public FHE key; give that lifecycle its documented five-minute bound.
+    relayers: {
+      [sepolia.id]: web({
+        offloadEncrypt: true,
+        offloadTimeouts: { spawn: 20_000, init: 300_000 },
+        debug: true,
+      }),
+    },
   });
   const sdk = new ZamaSDK(config) as unknown as ZamaBrowserClient;
   cached = { provider, sdk };
