@@ -55,6 +55,7 @@ function errorMessage(error: unknown): string {
       if (/matchnotfound/i.test(raw)) return 'That match ID does not exist on this contract. Refresh the lobby and select an open match.';
       if (/invalidmatchstatus/i.test(raw)) return 'This match is no longer waiting for a player. Refresh the lobby.';
       if (/cannotjoinownmatch/i.test(raw)) return 'The creator cannot join their own match. Use a different wallet.';
+      if (/ENCRYPT_OFFLOAD_UNAVAILABLE|EncryptOffloadUnavailableError/i.test(raw)) return 'Zama could not start its dedicated encryption worker. Check the browser console for the worker/CSP error, then reload the site after the deployment finishes.';
       if (/already.*(joined|player)|not.*waiting/i.test(raw)) return 'This match may already have an opponent. Refresh the lobby to see its current state.';
       return raw;
     }
@@ -369,11 +370,9 @@ export default function WalletPanel() {
       // (chain metadata, ~50 MB public key download, and WASM startup). Do not
       // race that initialization with an application-level timeout: doing so
       // abandons a live SDK operation and makes a healthy first run look failed.
-      let slowNoticeTimer = 0;
-      const slowNotice = window.setTimeout(() => {
+      const slowNoticeTimer = window.setTimeout(() => {
         setStatus('Zama is still initializing or generating the encrypted proof. No transaction has been sent yet. Check the browser console for [RelayerAsyncRequest] diagnostics; do not refresh while this is running.');
       }, 90000);
-      slowNoticeTimer = slowNotice;
       let encrypted: Awaited<ReturnType<typeof sdk.encrypt>>;
       try {
         encrypted = await sdk.encrypt(
