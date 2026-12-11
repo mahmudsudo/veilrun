@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserProvider, Contract } from 'ethers';
 import { getZamaClient } from '../chain/zama';
 import type { Eip1193Provider } from '../chain/walletTypes';
@@ -6,6 +6,8 @@ import type { Eip1193Provider } from '../chain/walletTypes';
 const CONTRACT_ADDRESS = import.meta.env.VITE_VEILRUN_CONTRACT_ADDRESS ?? '';
 const SEPOLIA_CHAIN_ID = 11155111n;
 const ABI = [
+  'event MatchCreated(uint256 indexed matchId, address indexed creator)',
+  'event PlayerJoined(uint256 indexed matchId, address indexed opponent)',
   'function createMatch() returns (uint256)',
   'function joinMatch(uint256 matchId)',
   'function submitAction(uint256 matchId, bytes32 encryptedAction, bytes inputProof)',
@@ -23,135 +25,235 @@ const ACTIONS = [
   ['3', 'Scan'], ['4', 'Evade'], ['5', 'Extract'],
 ] as const;
 
+type MatchInfo = {
+  creator: string;
+  opponent: string;
+  currentRound: bigint;
+  status: bigint;
+  creatorSubmitted: boolean;
+  opponentSubmitted: boolean;
+};
+type LobbyMatch = { id: string; creator: string };
+
+function initialMatchId() {
+  if (typeof window === 'undefined') return '';
+  return new URLSearchParams(window.location.search).get('match')?.replace(/[^0-9]/g, '') ?? '';
+}
+
 function errorMessage(error: unknown): string {
-  if (error && typeof error === 'object' && 'shortMessage' in error) return String((error as { shortMessage: unknown }).shortMessage);
-  return error instanceof Error ? error.message : 'Unexpected wallet or transaction error.';
+  if (error && typeof error === 'object') {
+    const e = error as { shortMessage?: unknown; reason?: unknown; info?: { error?: { message?: string } }; message?: unknown; code?: unknown };
+    const message = e.shortMessage ?? e.reason ?? e.info?.error?.message ?? e.message;
+    if (message) {
+      const raw = String(message);
+      if (Number(e.code) === 4001 || /user rejected|user denied/i.test(raw)) return 'The wallet request was rejected. No transaction was sent.';
+      if (/insufficient funds/i.test(raw)) return 'This wallet does not have enough Sepolia ETH for gas.';
+      if (/matchnotfound/i.test(raw)) return 'That match ID does not exist on this contract. Refresh the lobby and select an open match.';
+      if (/invalidmatchstatus/i.test(raw)) return 'This match is no longer waiting for a player. Refresh the lobby.';
+      if (/cannotjoinownmatch/i.test(raw)) return 'The creator cannot join their own match. Use a different wallet.';
+      if (/already.*(joined|player)|not.*waiting/i.test(raw)) return 'This match may already have an opponent. Refresh the lobby to see its current state.';
+      return raw;
+    }
+  }
+  return 'Unexpected wallet or transaction error. Check the wallet and try again.';
+}
+
+function shortAddress(address: string) {
+  return address ? `${address.slice(0, 6)}…${address.slice(-4)}` : '—';
 }
 
 export default function WalletPanel() {
   const [account, setAccount] = useState('');
   const [network, setNetwork] = useState('Not connected');
-  const [matchId, setMatchId] = useState('1');
+  const [matchId, setMatchId] = useState(initialMatchId);
   const [action, setAction] = useState('0');
-  const [matchInfo, setMatchInfo] = useState<{ creator: string; opponent: string; currentRound: bigint; status: bigint; creatorSubmitted: boolean; opponentSubmitted: boolean }>();
+  const [matchInfo, setMatchInfo] = useState<MatchInfo>();
+  const [openMatches, setOpenMatches] = useState<LobbyMatch[]>([]);
   const [privateResult, setPrivateResult] = useState('Not decrypted yet. Only your wallet can request your private values.');
   const [status, setStatus] = useState('Connect a wallet to create or join a Sepolia match.');
   const [busy, setBusy] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
+
+  useEffect(() => {
+    const onPopState = () => setMatchId(initialMatchId());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  function updateMatchUrl(id: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('match', id);
+    window.history.replaceState({}, '', url.toString());
+    setShareUrl(url.toString());
+  }
 
   async function ensureSepolia() {
     const ethereum = window.ethereum as Eip1193Provider | undefined;
-    if (!ethereum) throw new Error('No injected wallet found. Open this app in MetaMask or another EIP-1193 wallet.');
-
+    if (!ethereum) throw new Error('No injected wallet found. Open this app inside MetaMask or another EIP-1193 wallet.');
     const sepoliaHex = '0xaa36a7';
     let chainId = String(await ethereum.request({ method: 'eth_chainId' })).toLowerCase();
     if (chainId !== sepoliaHex) {
       try {
-        await ethereum.request({
-          method: 'wallet_switchEthereumChain',
-          params: [{ chainId: sepoliaHex }],
-        });
+        await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: sepoliaHex }] });
       } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error
-          ? Number((error as { code: unknown }).code)
-          : undefined;
+        const code = error && typeof error === 'object' && 'code' in error ? Number((error as { code: unknown }).code) : undefined;
         if (code !== 4902) {
           if (code === 4001) throw new Error('Network switch was rejected. Select Sepolia in MetaMask and try again.');
           throw error;
         }
         await ethereum.request({
           method: 'wallet_addEthereumChain',
-          params: [{
-            chainId: sepoliaHex,
-            chainName: 'Sepolia',
-            nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
-            rpcUrls: ['https://ethereum-sepolia.publicnode.com'],
-            blockExplorerUrls: ['https://sepolia.etherscan.io'],
-          }],
+          params: [{ chainId: sepoliaHex, chainName: 'Sepolia', nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: ['https://ethereum-sepolia.publicnode.com'], blockExplorerUrls: ['https://sepolia.etherscan.io'] }],
         });
-        await ethereum.request({
-          method: 'wallet_switchEthereumChain',
-          params: [{ chainId: sepoliaHex }],
-        });
+        await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: sepoliaHex }] });
       }
     }
-
     chainId = String(await ethereum.request({ method: 'eth_chainId' })).toLowerCase();
-    if (chainId !== sepoliaHex) throw new Error(`Wrong network (chain ${chainId}). Switch MetaMask to Sepolia before continuing.`);
+    if (chainId !== sepoliaHex) throw new Error(`Wrong network (chain ${chainId}). Sepolia (11155111) is required.`);
     setNetwork('Sepolia');
   }
 
   async function getContract() {
-    if (!/^0x[0-9a-fA-F]{40}$/.test(CONTRACT_ADDRESS)) throw new Error('Set VITE_VEILRUN_CONTRACT_ADDRESS after deploying VeilrunGame.');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(CONTRACT_ADDRESS)) throw new Error('The deployed contract address is missing. Check VITE_VEILRUN_CONTRACT_ADDRESS in Render.');
     await ensureSepolia();
-    // Create a fresh provider only after MetaMask confirms the Sepolia switch.
     const provider = new BrowserProvider(window.ethereum as never);
     const signer = await provider.getSigner();
-    const networkInfo = await provider.getNetwork();
+    const [networkInfo, signerAddress] = await Promise.all([provider.getNetwork(), signer.getAddress()]);
     if (networkInfo.chainId !== SEPOLIA_CHAIN_ID) throw new Error(`Signer is on chain ${networkInfo.chainId}; Sepolia (11155111) is required.`);
+    if (account && signerAddress.toLowerCase() !== account.toLowerCase()) {
+      setAccount(signerAddress);
+      throw new Error('The active wallet account changed. Please retry with the newly selected account.');
+    }
     return new Contract(CONTRACT_ADDRESS, ABI, signer);
   }
 
-  async function refreshMatch(id = matchId) {
-    const contract = await getContract();
-    const info = await contract.getMatchInfo(BigInt(id));
-    setMatchInfo({
-      creator: info.creator,
-      opponent: info.opponent,
+  function readMatch(info: any): MatchInfo {
+    return {
+      creator: String(info.creator),
+      opponent: String(info.opponent),
       currentRound: BigInt(info.currentRound),
       status: BigInt(info.status),
       creatorSubmitted: Boolean(info.creatorSubmitted),
       opponentSubmitted: Boolean(info.opponentSubmitted),
-    });
+    };
+  }
+
+  async function refreshMatch(id = matchId) {
+    if (!/^\d+$/.test(id) || BigInt(id) < 1n) throw new Error('Enter a valid positive match ID.');
+    const contract = await getContract();
+    const info = await contract.getMatchInfo(BigInt(id));
+    setMatchInfo(readMatch(info));
+    setMatchId(id);
+    updateMatchUrl(id);
+    return readMatch(info);
+  }
+
+  async function refreshLobby() {
+    const contract = await getContract();
+    setStatus('Checking the latest open matches on Sepolia…');
+    const nextId = BigInt(await contract.nextMatchId());
+    const firstId = nextId > 51n ? nextId - 50n : 1n;
+    const ids: bigint[] = [];
+    for (let id = nextId - 1n; id >= firstId; id--) ids.push(id);
+    const found = await Promise.all(ids.map(async (id) => {
+      try {
+        const info = await contract.getMatchInfo(id);
+        if (BigInt(info.status) !== 1n) return null;
+        return { id: id.toString(), creator: String(info.creator) } as LobbyMatch;
+      } catch { return null; }
+    }));
+    const available = found.filter((item): item is LobbyMatch => item !== null).reverse();
+    setOpenMatches(available);
+    setStatus(available.length ? `Lobby refreshed: ${available.length} open match(es) found in the latest 50 IDs.` : 'Lobby refreshed: no open matches found in the latest 50 IDs. Create a new match.');
   }
 
   async function connectWallet() {
-    if (!window.ethereum) { setStatus('No injected wallet found.'); return; }
+    if (!window.ethereum) { setStatus('No injected wallet found. Open VEILRUN in MetaMask browser.'); return; }
     setBusy(true);
     try {
       const provider = new BrowserProvider(window.ethereum as never);
       const accounts = await provider.send('eth_requestAccounts', []) as string[];
       if (!accounts[0]) throw new Error('Wallet did not return an account.');
-      setAccount(accounts[0]);
       await ensureSepolia();
+      setAccount(accounts[0]);
       await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus('Wallet connected. Zama encryption client initialized on Sepolia.');
-    } catch (error) { setStatus(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
-
-  async function runTransaction(label: string, operation: (contract: Contract) => Promise<{ wait: () => Promise<unknown> }>) {
-    setBusy(true);
-    try {
-      if (!account) throw new Error('Connect your wallet first.');
-      const contract = await getContract();
-      const tx = await operation(contract);
-      setStatus(`${label}: transaction submitted. Waiting for Sepolia confirmation…`);
-      const receipt = await tx.wait();
-      setStatus(`${label}: confirmed in block ${String((receipt as { blockNumber?: number }).blockNumber ?? 'unknown')}.`);
-      await refreshMatch().catch(() => undefined);
+      setStatus(`Connected ${shortAddress(accounts[0])} on Sepolia. Zama encryption client initialized.`);
+      if (matchId) {
+        try { await refreshMatch(matchId); } catch (error) { setMatchInfo(undefined); setStatus(`Wallet connected. ${errorMessage(error)}`); }
+      }
     } catch (error) { setStatus(errorMessage(error)); }
     finally { setBusy(false); }
   }
 
   async function createMatch() {
     setBusy(true);
+    setMatchInfo(undefined);
+    setShareUrl('');
     try {
       if (!account) throw new Error('Connect your wallet first.');
       const contract = await getContract();
-      const newMatchId = await contract.nextMatchId();
+      setStatus('Create match: waiting for wallet approval…');
       const tx = await contract.createMatch();
-      setStatus('Create match: transaction submitted. Waiting for Sepolia confirmation…');
+      setStatus(`Create match transaction submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
       const receipt = await tx.wait();
-      const id = BigInt(newMatchId).toString();
-      setMatchId(id);
-      setStatus(`Match ${id} created in block ${String(receipt.blockNumber)}.`);
-      await refreshMatch(id);
+      if (!receipt || receipt.status !== 1) throw new Error('The create-match transaction was not successful.');
+      let createdId = '';
+      for (const log of receipt.logs) {
+        try {
+          const parsed = contract.interface.parseLog(log);
+          if (parsed?.name === 'MatchCreated') { createdId = BigInt(parsed.args.matchId).toString(); break; }
+        } catch { /* Ignore logs emitted by other contracts. */ }
+      }
+      if (!createdId) throw new Error(`Transaction confirmed (${tx.hash}), but MatchCreated event was not found. Check the transaction on Etherscan.`);
+      setMatchId(createdId);
+      updateMatchUrl(createdId);
+      const info = await contract.getMatchInfo(BigInt(createdId));
+      setMatchInfo(readMatch(info));
+      setStatus(`Match #${createdId} created successfully in block ${receipt.blockNumber}. Share the match link with your opponent.`);
     } catch (error) { setStatus(errorMessage(error)); }
     finally { setBusy(false); }
   }
 
-  async function joinMatch() {
-    await runTransaction('Join match', (contract) => contract.joinMatch(BigInt(matchId)));
+  async function joinMatch(id = matchId) {
+    setBusy(true);
+    try {
+      if (!account) throw new Error('Connect your wallet first.');
+      if (!/^\d+$/.test(id) || BigInt(id) < 1n) throw new Error('Enter a valid match ID or choose an open match from the lobby.');
+      const contract = await getContract();
+      setStatus(`Checking match #${id} on Sepolia…`);
+      const info = readMatch(await contract.getMatchInfo(BigInt(id)));
+      if (info.status !== 1n) throw new Error('This match is not waiting for an opponent. Refresh the lobby and choose another match.');
+      if (info.creator.toLowerCase() === account.toLowerCase()) throw new Error('You created this match. Connect a different wallet to join it.');
+      setMatchInfo(info);
+      setStatus(`Match #${id} is open. Waiting for wallet approval to join…`);
+      const tx = await contract.joinMatch(BigInt(id));
+      setStatus(`Join transaction submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) throw new Error('The join transaction was not successful.');
+      const updated = readMatch(await contract.getMatchInfo(BigInt(id)));
+      setMatchId(id);
+      updateMatchUrl(id);
+      setMatchInfo(updated);
+      setStatus(`Joined match #${id} successfully in block ${receipt.blockNumber}. Both players can now submit encrypted actions.`);
+      await refreshLobby().catch(() => undefined);
+    } catch (error) { setStatus(`Join match failed: ${errorMessage(error)}`); }
+    finally { setBusy(false); }
+  }
+
+  async function runTransaction(label: string, operation: (contract: Contract) => Promise<any>) {
+    setBusy(true);
+    try {
+      if (!account) throw new Error('Connect your wallet first.');
+      if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid positive match ID.');
+      const contract = await getContract();
+      const tx = await operation(contract);
+      setStatus(`${label}: transaction submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) throw new Error(`${label} transaction failed.`);
+      setStatus(`${label}: confirmed in block ${receipt.blockNumber}.`);
+      await refreshMatch(matchId);
+    } catch (error) { setStatus(`${label} failed: ${errorMessage(error)}`); }
+    finally { setBusy(false); }
   }
 
   async function submitEncryptedAction() {
@@ -162,34 +264,27 @@ export default function WalletPanel() {
       const contract = await getContract();
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
       setStatus('Encrypting your selected action locally…');
-      const encrypted = await sdk.encrypt({
-        values: [{ value: Number(action), type: 'euint8' }],
-        contractAddress: CONTRACT_ADDRESS,
-        userAddress: account,
-      });
+      const encrypted = await sdk.encrypt({ values: [{ value: Number(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account });
       const tx = await contract.submitAction(BigInt(matchId), encrypted.encryptedValues[0], encrypted.inputProof);
-      setStatus('Encrypted action submitted. Waiting for confirmation…');
+      setStatus(`Encrypted action submitted (${tx.hash}). Waiting for confirmation…`);
       const receipt = await tx.wait();
-      setStatus(`Encrypted action confirmed in block ${String(receipt.blockNumber)}. Your action value was not sent in plaintext.`);
-      await refreshMatch();
-    } catch (error) { setStatus(errorMessage(error)); }
+      if (!receipt || receipt.status !== 1) throw new Error('Encrypted action transaction failed.');
+      setStatus(`Encrypted action confirmed in block ${receipt.blockNumber}. Your action was not sent in plaintext.`);
+      await refreshMatch(matchId);
+    } catch (error) { setStatus(`Submit action failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
-  }
-
-  async function advanceRound() {
-    await runTransaction('Advance round', (contract) => contract.advanceRound(BigInt(matchId)));
   }
 
   async function decryptPrivateState() {
     setBusy(true);
     try {
       if (!account) throw new Error('Connect your wallet first.');
+      if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid positive match ID.');
       const contract = await getContract();
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
       const id = BigInt(matchId);
       const [score, health, shards, objectiveBonus] = await Promise.all([
-        contract.getMyTotalScore(id), contract.getMyHealth(id),
-        contract.getMyShardCount(id), contract.getMyObjectiveBonus(id),
+        contract.getMyTotalScore(id), contract.getMyHealth(id), contract.getMyShardCount(id), contract.getMyObjectiveBonus(id),
       ]);
       const decrypted = await sdk.decryption.decryptValues([
         { encryptedValue: score, contractAddress: CONTRACT_ADDRESS },
@@ -199,11 +294,21 @@ export default function WalletPanel() {
       ]);
       setPrivateResult(`Your private state — score ${decrypted[score] ?? 'unavailable'}, health ${decrypted[health] ?? 'unavailable'}, shards ${decrypted[shards] ?? 'unavailable'}, mission bonus ${decrypted[objectiveBonus] ?? 'unavailable'}.`);
       setStatus('Private state decrypted for the connected player.');
-    } catch (error) { setStatus(errorMessage(error)); }
+    } catch (error) { setStatus(`Private decryption failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
   }
 
-  const statusLabel = matchInfo ? (matchInfo.status === 1n ? 'Waiting for opponent' : matchInfo.status === 2n ? 'Active' : matchInfo.status === 3n ? 'Resolved' : 'Unknown') : 'Not loaded';
+  async function copyShareLink() {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setStatus('Match invitation link copied. Send it to your opponent.');
+    } catch {
+      setStatus(`Copy unavailable in this browser. Share this link manually: ${shareUrl}`);
+    }
+  }
+
+  const statusLabel = !matchInfo ? 'Not loaded' : matchInfo.status === 1n ? 'Waiting for opponent' : matchInfo.status === 2n ? 'Active' : matchInfo.status === 3n ? 'Resolved' : 'Unknown';
 
   return (
     <section className="wallet-panel">
@@ -212,22 +317,34 @@ export default function WalletPanel() {
         <span className={`wallet-network ${network === 'Sepolia' ? 'wallet-network-live' : ''}`}>{network}</span>
       </div>
       <div className="wallet-controls">
-        <button className="wallet-connect" onClick={connectWallet} disabled={busy}>{busy ? 'PLEASE WAIT…' : account ? `${account.slice(0, 6)}…${account.slice(-4)}` : 'CONNECT WALLET'}</button>
-        <label className="wallet-match-input">MATCH ID<input value={matchId} onChange={(event) => setMatchId(event.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" /></label>
+        <button className="wallet-connect" onClick={connectWallet} disabled={busy}>{busy ? 'PLEASE WAIT…' : account ? shortAddress(account) : 'CONNECT WALLET'}</button>
+        <label className="wallet-match-input">MATCH ID<input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setShareUrl(''); }} placeholder="Enter or select ID" inputMode="numeric" /></label>
         <button className="wallet-action" onClick={createMatch} disabled={busy || !account}>CREATE MATCH</button>
-        <button className="wallet-action secondary" onClick={joinMatch} disabled={busy || !account || !matchId}>JOIN MATCH</button>
-        <button className="wallet-action secondary" onClick={() => refreshMatch().catch((error) => setStatus(errorMessage(error)))} disabled={busy || !account || !matchId}>REFRESH MATCH</button>
+        <button className="wallet-action secondary" onClick={() => joinMatch()} disabled={busy || !account || !matchId}>JOIN MATCH</button>
+        <button className="wallet-action secondary" onClick={() => refreshMatch().then(() => setStatus(`Match #${matchId} refreshed from Sepolia.`)).catch((error) => setStatus(errorMessage(error)))} disabled={busy || !account || !matchId}>REFRESH MATCH</button>
+        <button className="wallet-action secondary" onClick={() => refreshLobby().catch((error) => setStatus(`Lobby refresh failed: ${errorMessage(error)}`))} disabled={busy || !account}>REFRESH LOBBY</button>
+      </div>
+      {shareUrl && <div className="wallet-match-info"><span>Invitation: {shareUrl}</span><button className="wallet-action secondary" onClick={copyShareLink} disabled={busy}>COPY MATCH LINK</button></div>}
+      <div className="wallet-lobby">
+        <div className="wallet-match-info"><b>OPEN MATCHES</b><span>Latest 50 match IDs</span></div>
+        {openMatches.length ? openMatches.map((item) => (
+          <div className="wallet-match-info" key={item.id}>
+            <span>Match #{item.id}</span><span>Creator {shortAddress(item.creator)}</span>
+            <button className="wallet-action secondary" onClick={() => { setMatchId(item.id); updateMatchUrl(item.id); }} disabled={busy}>SELECT</button>
+            <button className="wallet-action" onClick={() => joinMatch(item.id)} disabled={busy || !account || item.creator.toLowerCase() === account.toLowerCase()}>JOIN</button>
+          </div>
+        )) : <p className="wallet-note">No open matches loaded yet. Connect your wallet and select REFRESH LOBBY.</p>}
       </div>
       <div className="wallet-controls wallet-controls-game">
         <label className="wallet-match-input">SECRET ACTION<select value={action} onChange={(event) => setAction(event.target.value)}>{ACTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <button className="wallet-action" onClick={submitEncryptedAction} disabled={busy || !account || !matchId}>ENCRYPT & SUBMIT</button>
-        <button className="wallet-action secondary" onClick={advanceRound} disabled={busy || !account || !matchId}>RESOLVE ROUND</button>
+        <button className="wallet-action secondary" onClick={() => runTransaction('Resolve round', (contract) => contract.advanceRound(BigInt(matchId)))} disabled={busy || !account || !matchId}>RESOLVE ROUND</button>
         <button className="wallet-action secondary" onClick={decryptPrivateState} disabled={busy || !account || !matchId}>DECRYPT MY STATS</button>
       </div>
-      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span></div>}
-      <p className="wallet-status" role="status">{status}</p>
+      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Match #{matchId}</span><span>Creator: {shortAddress(matchInfo.creator)}</span><span>Opponent: {shortAddress(matchInfo.opponent)}</span><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span></div>}
+      <p className="wallet-status" role="status" aria-live="polite">{status}</p>
       <p className="wallet-status" role="status">{privateResult}</p>
-      <p className="wallet-note">On-chain matches are two-player. Actions are encrypted in the browser and submitted with their proof; only the connected player can request decryption of their own score, health, shards, and mission bonus. The four-operator sandbox remains local-only.</p>
+      <p className="wallet-note">On-chain matches are two-player. Match IDs are generated by the contract. Create a match, copy its invitation link, and share it; the second player can also find open matches in the lobby. Actions are encrypted in the browser and submitted with their proof. The four-operator sandbox remains local-only.</p>
     </section>
   );
 }
