@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BrowserProvider, Contract } from 'ethers';
 import { getZamaClient } from '../chain/zama';
 import type { Eip1193Provider } from '../chain/walletTypes';
@@ -8,6 +8,10 @@ const SEPOLIA_CHAIN_ID = 11155111n;
 const ABI = [
   'event MatchCreated(uint256 indexed matchId, address indexed creator)',
   'event PlayerJoined(uint256 indexed matchId, address indexed opponent)',
+  'event ActionSubmitted(uint256 indexed matchId, uint8 indexed round, address indexed player)',
+  'event RoundAdvanced(uint256 indexed matchId, uint8 newRound)',
+  'event RoundResolved(uint256 indexed matchId, uint8 indexed round)',
+  'event MatchResolved(uint256 indexed matchId)',
   'function createMatch() returns (uint256)',
   'function joinMatch(uint256 matchId)',
   'function submitAction(uint256 matchId, bytes32 encryptedAction, bytes inputProof)',
@@ -73,6 +77,9 @@ export default function WalletPanel() {
   const [status, setStatus] = useState('Connect a wallet to create or join a Sepolia match.');
   const [busy, setBusy] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
+  const [lastSynced, setLastSynced] = useState('');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const syncInFlight = useRef(false);
 
   useEffect(() => {
     const onPopState = () => setMatchId(initialMatchId());
@@ -98,6 +105,55 @@ export default function WalletPanel() {
       ethereum?.removeListener?.('chainChanged', onChainChanged);
     };
   }, []);
+
+  // Keep both players' views in sync without requiring a manual page refresh.
+  // Contract events provide fast updates; polling is the recovery path for missed events.
+  useEffect(() => {
+    if (!account || !/^\\d+$/.test(matchId) || BigInt(matchId) < 1n || !window.ethereum) return;
+    let active = true;
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const id = BigInt(matchId);
+    const provider = new BrowserProvider(window.ethereum as never);
+    const readContract = new Contract(CONTRACT_ADDRESS, ABI, provider);
+    const sync = async () => {
+      if (!active || syncInFlight.current) return;
+      syncInFlight.current = true;
+      setIsSyncing(true);
+      try {
+        const [chain, info] = await Promise.all([provider.getNetwork(), readContract.getMatchInfo(id)]);
+        if (!active || chain.chainId !== SEPOLIA_CHAIN_ID) return;
+        const next = readMatch(info);
+        setMatchInfo((previous) => {
+          // Avoid needless renders while preserving a newly selected match.
+          if (previous && previous.creator === next.creator && previous.opponent === next.opponent &&
+              previous.currentRound === next.currentRound && previous.status === next.status &&
+              previous.creatorSubmitted === next.creatorSubmitted && previous.opponentSubmitted === next.opponentSubmitted) return previous;
+          return next;
+        });
+        setLastSynced(new Date().toLocaleTimeString());
+      } catch {
+        // The match may not exist on this network yet, or the RPC may be temporarily unavailable.
+      } finally {
+        syncInFlight.current = false;
+        if (active) setIsSyncing(false);
+      }
+    };
+    const onChainEvent = () => { void sync(); };
+    const eventNames = ['PlayerJoined', 'ActionSubmitted', 'RoundAdvanced', 'RoundResolved', 'MatchResolved'];
+    for (const eventName of eventNames) {
+      try {
+        const filter = (readContract.filters as any)[eventName](id);
+        void readContract.on(filter, onChainEvent);
+      } catch { /* Polling remains available if an RPC does not support subscriptions. */ }
+    }
+    void sync();
+    interval = setInterval(() => { void sync(); }, 5000);
+    return () => {
+      active = false;
+      if (interval) clearInterval(interval);
+      void readContract.removeAllListeners().catch(() => undefined);
+    };
+  }, [account, matchId]);
 
   function updateMatchUrl(id: string) {
     const url = new URL(window.location.href);
@@ -218,16 +274,26 @@ export default function WalletPanel() {
       if (!receipt || receipt.status !== 1) throw new Error('The create-match transaction was not successful.');
       let createdId = '';
       for (const log of receipt.logs) {
+        if (String(log.address).toLowerCase() !== CONTRACT_ADDRESS.toLowerCase()) continue;
         try {
           const parsed = contract.interface.parseLog(log);
-          if (parsed?.name === 'MatchCreated') { createdId = BigInt(parsed.args.matchId).toString(); break; }
-        } catch { /* Ignore logs emitted by other contracts. */ }
+          if (parsed?.name !== 'MatchCreated') continue;
+          const eventCreator = String(parsed.args.creator);
+          if (eventCreator.toLowerCase() !== account.toLowerCase()) throw new Error('The MatchCreated event creator does not match the connected wallet.');
+          createdId = BigInt(parsed.args.matchId).toString();
+          break;
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('creator does not match')) throw error;
+        }
       }
-      if (!createdId) throw new Error(`Transaction confirmed (${tx.hash}), but MatchCreated event was not found. Check the transaction on Etherscan.`);
+      if (!createdId) throw new Error(`Transaction confirmed (${tx.hash}), but its MatchCreated event could not be verified. Your match ID was not guessed. Open the transaction on Sepolia Etherscan and retry loading the match from its event.`);
+      const info = readMatch(await contract.getMatchInfo(BigInt(createdId)));
+      if (info.creator.toLowerCase() !== account.toLowerCase() || info.status !== 1n) {
+        throw new Error(`Match #${createdId} was emitted but its on-chain creator/status did not validate. Transaction: ${tx.hash}`);
+      }
       setMatchId(createdId);
       updateMatchUrl(createdId);
-      const info = await contract.getMatchInfo(BigInt(createdId));
-      setMatchInfo(readMatch(info));
+      setMatchInfo(info);
       setStatus(`Match #${createdId} created successfully in block ${receipt.blockNumber}. Share the match link with your opponent.`);
     } catch (error) { setStatus(errorMessage(error)); }
     finally { setBusy(false); }
@@ -295,11 +361,17 @@ export default function WalletPanel() {
       const isOpponent = info.opponent.toLowerCase() === account.toLowerCase();
       if (!isCreator && !isOpponent) throw new Error("The connected wallet is not a player in this match.");
       if ((isCreator && info.creatorSubmitted) || (isOpponent && info.opponentSubmitted)) throw new Error("You have already submitted an action for this round. Wait for the other player and round resolution.");
+      setStatus('Preparing the Zama encryption client…');
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus('Encrypting your selected action locally…');
-      const encrypted = await sdk.encrypt({ values: [{ value: Number(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account });
+      setStatus('Encrypting your selected action locally. Keep this tab open; no action plaintext is sent to the chain…');
+      const encrypted = await Promise.race([
+        sdk.encrypt({ values: [{ value: Number(action), type: 'euint8' }], contractAddress: CONTRACT_ADDRESS, userAddress: account }),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('Local encryption is taking longer than 90 seconds. No transaction was sent. Check the browser console/network connection, then retry.')), 90000)),
+      ]);
+      if (!encrypted?.encryptedValues?.[0] || !encrypted.inputProof) throw new Error('The encryption service returned an incomplete ciphertext/proof. No transaction was sent.');
+      setStatus('Encryption complete. Waiting for wallet approval to submit the encrypted action…');
       const tx = await contract.submitAction(BigInt(matchId), encrypted.encryptedValues[0], encrypted.inputProof);
-      setStatus(`Encrypted action submitted (${tx.hash}). Waiting for confirmation…`);
+      setStatus(`Encrypted action submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
       const receipt = await tx.wait();
       if (!receipt || receipt.status !== 1) throw new Error('Encrypted action transaction failed.');
       setStatus(`Encrypted action confirmed in block ${receipt.blockNumber}. Your action was not sent in plaintext.`);
@@ -374,7 +446,7 @@ export default function WalletPanel() {
         <button className="wallet-action secondary" onClick={advanceRound} disabled={busy || !account || !matchId || !matchInfo || matchInfo.status !== 2n || !matchInfo.creatorSubmitted || !matchInfo.opponentSubmitted}>RESOLVE ROUND</button>
         <button className="wallet-action secondary" onClick={decryptPrivateState} disabled={busy || !account || !matchId}>DECRYPT MY STATS</button>
       </div>
-      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Match #{matchId}</span><span>Creator: {shortAddress(matchInfo.creator)}</span><span>Opponent: {shortAddress(matchInfo.opponent)}</span><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span><span>{matchInfo.status === 3n ? 'Final scores remain private to each player.' : matchInfo.status === 2n && matchInfo.creatorSubmitted && matchInfo.opponentSubmitted ? 'Both actions submitted — resolve this round.' : matchInfo.status === 2n ? 'Waiting for both encrypted actions.' : 'Waiting for second player to join.'}</span></div>}
+      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Match #{matchId}</span><span>{isSyncing ? 'Syncing…' : lastSynced ? `Updated ${lastSynced}` : 'Live sync starting…'}</span><span>Creator: {shortAddress(matchInfo.creator)}</span><span>Opponent: {shortAddress(matchInfo.opponent)}</span><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span><span>{matchInfo.status === 3n ? 'Final scores remain private to each player.' : matchInfo.status === 2n && matchInfo.creatorSubmitted && matchInfo.opponentSubmitted ? 'Both actions submitted — resolve this round.' : matchInfo.status === 2n ? 'Waiting for both encrypted actions.' : 'Waiting for second player to join.'}</span></div>}
       <p className="wallet-status" role="status" aria-live="polite">{status}</p>
       <p className="wallet-status" role="status">{privateResult}</p>
       <p className="wallet-note">On-chain matches are two-player. Match IDs are generated by the contract. Create a match, copy its invitation link, and share it; the second player can also find open matches in the lobby. Actions are encrypted in the browser and submitted with their proof. The four-operator sandbox remains local-only.</p>
