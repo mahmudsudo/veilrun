@@ -4,6 +4,15 @@ services:
     runtime: static
     buildCommand: npm install && npm run build
     staticPublishPath: ./dist
+    # Enable cross-origin isolation so the Zama FHE WASM runtime can use
+    # SharedArrayBuffer and multiple threads where the browser supports it.
+    headers:
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin
+      - path: /*
+        name: Cross-Origin-Embedder-Policy
+        value: require-corp
     envVars:
       - key: VITE_VEILRUN_CONTRACT_ADDRESS
         value: 0x9b3673260606376f62982313B4538D650DFCE768
