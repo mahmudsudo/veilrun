@@ -163,7 +163,6 @@ export default function WalletPanel() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [publicWinner, setPublicWinner] = useState(0);
   const [encryptionReady, setEncryptionReady] = useState(false);
-  const syncInFlight = useRef(false);
 
   useEffect(() => {
     const onPopState = () => setMatchId(initialMatchId());
