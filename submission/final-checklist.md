@@ -2,6 +2,8 @@
 
 ## Required by Zama Season 5
 
+- [ ] Submit through the [official Season 5 application form](https://forms.zama.org/zama-developer-program-mainnet-season-5-confidential-gaming) by December 14, 2026, 23:59 AOE (December 15, 2026, 12:59 WAT).
+
 - [ ] Working game with smart contract and frontend deployed on Sepolia.
 - [ ] Live demo website opens successfully in a private/incognito browser.
 - [ ] Full two-wallet match completed end-to-end on the deployed site.
