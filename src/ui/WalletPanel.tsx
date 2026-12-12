@@ -68,6 +68,43 @@ function errorMessage(error: unknown): string {
   return 'Unexpected wallet or transaction error. Check the wallet and try again.';
 }
 
+function logTransactionError(operation: 'CREATE MATCH' | 'JOIN MATCH', error: unknown, account: string) {
+  const value = error && typeof error === 'object' ? error as Record<string, unknown> : { message: String(error) };
+  const nested = (item: unknown) => {
+    if (!item || typeof item !== 'object') return item;
+    const record = item as Record<string, unknown>;
+    return {
+      name: record.name,
+      message: record.message,
+      shortMessage: record.shortMessage,
+      reason: record.reason,
+      code: record.code,
+      data: record.data,
+      error: record.error,
+      info: record.info,
+      payload: record.payload,
+      transaction: record.transaction,
+      receipt: record.receipt,
+      stack: record.stack,
+    };
+  };
+
+  console.groupCollapsed(`[VEILRUN] ${operation} failed`);
+  console.error('Original error:', error);
+  console.error('Transaction diagnostic context:', {
+    operation,
+    contractAddress: CONTRACT_ADDRESS,
+    expectedChainId: SEPOLIA_CHAIN_ID.toString(),
+    connectedAccount: account || '(not connected)',
+  });
+  console.error('Top-level ethers/provider fields:', nested(value));
+  if (value.info) console.error('Nested error.info:', nested(value.info));
+  if (value.error) console.error('Nested error.error:', nested(value.error));
+  if (value.data) console.error('Nested error.data:', nested(value.data));
+  if (value.payload) console.error('Nested error.payload:', nested(value.payload));
+  console.groupEnd();
+}
+
 function shortAddress(address: string) {
   return address ? `${address.slice(0, 6)}…${address.slice(-4)}` : '—';
 }
@@ -271,7 +308,10 @@ export default function WalletPanel() {
       if (matchId) {
         try { await refreshMatch(matchId); } catch (error) { setMatchInfo(undefined); setStatus(`Wallet connected. ${errorMessage(error)}`); }
       }
-    } catch (error) { setStatus(errorMessage(error)); }
+    } catch (error) {
+      logTransactionError('CREATE MATCH', error, account);
+      setStatus(errorMessage(error));
+    }
     finally { setBusy(false); }
   }
 
@@ -337,7 +377,10 @@ export default function WalletPanel() {
       setMatchInfo(updated);
       setStatus(`Joined match #${id} successfully in block ${receipt.blockNumber}. Both players can now submit encrypted actions.`);
       await refreshLobby().catch(() => undefined);
-    } catch (error) { setStatus(`Join match failed: ${errorMessage(error)}`); }
+    } catch (error) {
+      logTransactionError('JOIN MATCH', error, account);
+      setStatus(`Join match failed: ${errorMessage(error)}`);
+    }
     finally { setBusy(false); }
   }
 
