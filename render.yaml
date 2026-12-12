@@ -15,4 +15,4 @@ services:
         value: require-corp
     envVars:
       - key: VITE_VEILRUN_CONTRACT_ADDRESS
-        value: 0x9b3673260606376f62982313B4538D650DFCE768
+        value: 0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8
