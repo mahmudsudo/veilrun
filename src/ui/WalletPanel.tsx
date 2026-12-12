@@ -24,6 +24,11 @@ const ABI = [
   'function getMyHealth(uint256 matchId) view returns (bytes32)',
   'function getMyShardCount(uint256 matchId) view returns (bytes32)',
   'function getMyObjectiveBonus(uint256 matchId) view returns (bytes32)',
+  'function getMyAction(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundPoints(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundDamage(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundLootRoll(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundLootReward(uint256 matchId, uint8 round) view returns (bytes32)',
   'function getWinnerHandle(uint256 matchId) view returns (bytes32)',
   'function winner(uint256 matchId) view returns (uint8)',
   'function finalizeWinner(uint256 matchId, uint8 clearWinner, bytes decryptionProof)',
@@ -43,6 +48,16 @@ type MatchInfo = {
   opponentSubmitted: boolean;
 };
 type LobbyMatch = { id: string; creator: string };
+type PrivateRoundResult = { round: number; action: string; points: string; damage: string; lootRoll: string; lootReward: string };
+function decryptedValue(values: Record<string, bigint>, handle: string): bigint | undefined {
+  if (values[handle] !== undefined) return values[handle];
+  return Object.entries(values).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
+}
+function winnerCodeFrom(value: bigint | boolean | string | undefined): number {
+  if (typeof value === 'boolean' || value === undefined) return 0;
+  try { const parsed = typeof value === 'bigint' ? value : BigInt(value.trim()); return parsed >= 1n && parsed <= 3n ? Number(parsed) : 0; }
+  catch { return 0; }
+}
 
 function initialMatchId() {
   if (typeof window === 'undefined') return '';
@@ -117,6 +132,10 @@ export default function WalletPanel() {
   const [matchInfo, setMatchInfo] = useState<MatchInfo>();
   const [openMatches, setOpenMatches] = useState<LobbyMatch[]>([]);
   const [privateResult, setPrivateResult] = useState('Not decrypted yet. Only your wallet can request your private values.');
+  const [roundHistory, setRoundHistory] = useState<PrivateRoundResult[]>([]);
+  const [roundHistoryStatus, setRoundHistoryStatus] = useState('Decrypt your completed rounds to review your private results.');
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const audioContextRef = useRef<AudioContext | null>(null);
   const [status, setStatus] = useState('Connect a wallet to create or join a Sepolia match.');
   const [busy, setBusy] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
@@ -133,12 +152,16 @@ export default function WalletPanel() {
       const accounts = Array.isArray(args[0]) ? args[0].map(String) : [];
       setAccount(accounts[0] ?? '');
       setMatchInfo(undefined);
+      setRoundHistory([]);
+      setPrivateResult('Connect and refresh the match to decrypt this wallet’s private stats.');
       setStatus(accounts[0] ? 'Wallet account changed. Refresh the match before continuing.' : 'Wallet disconnected. Connect a wallet to continue.');
     };
     const onChainChanged = (...args: unknown[]) => {
       const chainId = String(args[0] ?? '').toLowerCase();
       setNetwork(chainId === '0xaa36a7' ? 'Sepolia' : 'Wrong network');
       setMatchInfo(undefined);
+      setRoundHistory([]);
+      setPrivateResult('Reconnect on Sepolia to decrypt private stats.');
       setStatus(chainId === '0xaa36a7' ? 'Network changed to Sepolia. Refresh the match before continuing.' : 'Wrong network selected. Switch MetaMask to Sepolia.');
     };
     window.addEventListener('popstate', onPopState);
@@ -205,6 +228,26 @@ export default function WalletPanel() {
       void readContract.removeAllListeners().catch(() => undefined);
     };
   }, [account, matchId]);
+
+  function playSound(kind: 'select' | 'success' | 'resolve') {
+    if (!soundEnabled || typeof window === 'undefined') return;
+    try {
+      const AudioContextConstructor = window.AudioContext;
+      if (!AudioContextConstructor) return;
+      const context = audioContextRef.current ?? new AudioContextConstructor();
+      audioContextRef.current = context;
+      if (context.state === 'suspended') void context.resume();
+      const notes = kind === 'success' ? [523.25, 659.25, 783.99] : kind === 'resolve' ? [392, 523.25, 659.25, 783.99] : [660];
+      const start = context.currentTime;
+      notes.forEach((frequency, index) => {
+        const oscillator = context.createOscillator(), gain = context.createGain();
+        const at = start + index * (kind === 'select' ? 0 : 0.095);
+        oscillator.type = 'triangle'; oscillator.frequency.setValueAtTime(frequency, at);
+        gain.gain.setValueAtTime(0.0001, at); gain.gain.exponentialRampToValueAtTime(0.055, at + 0.012); gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+        oscillator.connect(gain); gain.connect(context.destination); oscillator.start(at); oscillator.stop(at + 0.17);
+      });
+    } catch { /* Optional audio never blocks gameplay. */ }
+  }
 
   function updateMatchUrl(id: string) {
     const url = new URL(window.location.href);
@@ -309,7 +352,6 @@ export default function WalletPanel() {
         try { await refreshMatch(matchId); } catch (error) { setMatchInfo(undefined); setStatus(`Wallet connected. ${errorMessage(error)}`); }
       }
     } catch (error) {
-      logTransactionError('CREATE MATCH', error, account);
       setStatus(errorMessage(error));
     }
     finally { setBusy(false); }
@@ -351,7 +393,11 @@ export default function WalletPanel() {
       }
       setMatchInfo(info);
       setStatus(`Match #${createdId} created successfully in block ${receipt.blockNumber}. Share the match link with your opponent.`);
-    } catch (error) { setStatus(errorMessage(error)); }
+      playSound('success');
+    } catch (error) {
+      logTransactionError('CREATE MATCH', error, account);
+      setStatus(errorMessage(error));
+    }
     finally { setBusy(false); }
   }
 
@@ -376,6 +422,7 @@ export default function WalletPanel() {
       updateMatchUrl(id);
       setMatchInfo(updated);
       setStatus(`Joined match #${id} successfully in block ${receipt.blockNumber}. Both players can now submit encrypted actions.`);
+      playSound('success');
       await refreshLobby().catch(() => undefined);
     } catch (error) {
       logTransactionError('JOIN MATCH', error, account);
@@ -400,6 +447,7 @@ export default function WalletPanel() {
       if (!receipt || receipt.status !== 1) throw new Error("Resolve round transaction failed.");
       const updated = readMatch(await contract.getMatchInfo(BigInt(matchId)));
       setMatchInfo(updated);
+      playSound('resolve');
       if (updated.status === 3n) {
         setStatus("Final round confirmed. Comparing encrypted total scores and preparing a verifiable public winner…");
         try {
@@ -455,6 +503,7 @@ export default function WalletPanel() {
       const receipt = await tx.wait();
       if (!receipt || receipt.status !== 1) throw new Error('Encrypted action transaction failed.');
       setStatus(`Encrypted action confirmed in block ${receipt.blockNumber}. Your action was not sent in plaintext.`);
+      playSound('success');
       await refreshMatch(matchId);
     } catch (error) { setStatus(`Submit action failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
@@ -474,11 +523,12 @@ export default function WalletPanel() {
     const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
     const handle = String(await contract.getWinnerHandle(id));
     const result = await sdk.decryption.decryptPublicValues([handle]);
-    const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()];
-    if (typeof clear !== 'bigint' || clear < 1n || clear > 3n) {
-      throw new Error('Zama returned an invalid winner result. No result was published.');
+    const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()] ?? Object.entries(result.clearValues).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
+    const code = winnerCodeFrom(clear);
+    if (code === 0 || !result.decryptionProof || result.decryptionProof === '0x') {
+      console.error('[VEILRUN] Winner decryption returned an unusable result:', { handle, clear, clearType: typeof clear, clearValues: result.clearValues, proofPresent: Boolean(result.decryptionProof) });
+      throw new Error('Zama returned an unusable winner value or proof. No result was published. Check the browser console for diagnostics.');
     }
-    const code = Number(clear);
     setStatus('Zama proof received. Waiting for wallet approval to verify and publish the winner…');
     const tx = await contract.finalizeWinner(id, code, result.decryptionProof);
     const receipt = await tx.wait();
@@ -504,9 +554,40 @@ export default function WalletPanel() {
         { encryptedValue: shards, contractAddress: CONTRACT_ADDRESS },
         { encryptedValue: objectiveBonus, contractAddress: CONTRACT_ADDRESS },
       ]);
-      setPrivateResult(`Your private state — score ${decrypted[score] ?? 'unavailable'}, health ${decrypted[health] ?? 'unavailable'}, shards ${decrypted[shards] ?? 'unavailable'}, mission bonus ${decrypted[objectiveBonus] ?? 'unavailable'}.`);
+      setPrivateResult(`Your private state — score ${decryptedValue(decrypted, score) ?? 'unavailable'}, health ${decryptedValue(decrypted, health) ?? 'unavailable'}, shards ${decryptedValue(decrypted, shards) ?? 'unavailable'}, mission bonus ${decryptedValue(decrypted, objectiveBonus) ?? 'unavailable'}.`);
       setStatus('Private state decrypted for the connected player.');
     } catch (error) { setStatus(`Private decryption failed: ${errorMessage(error)}`); }
+    finally { setBusy(false); }
+  }
+
+  async function decryptRoundHistory() {
+    setBusy(true);
+    try {
+      if (!account) throw new Error('Connect your wallet first.');
+      if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
+      if (!matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n) || !isPlayer) throw new Error('Join an active match before decrypting your private round history.');
+      const resolvedRounds = matchInfo.status === 3n ? 5 : Number(matchInfo.currentRound - 1n);
+      if (resolvedRounds < 1) { setRoundHistory([]); setRoundHistoryStatus('No rounds have been resolved yet. Your private round log will appear after round 1.'); return; }
+      const contract = await getContract();
+      const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
+      setRoundHistoryStatus('Decrypting your own action and round outcomes…');
+      const rows = await Promise.all(Array.from({ length: resolvedRounds }, async (_, index) => {
+        const round = index + 1;
+        const handles = await Promise.all([contract.getMyAction(BigInt(matchId), round), contract.getMyRoundPoints(BigInt(matchId), round), contract.getMyRoundDamage(BigInt(matchId), round), contract.getMyRoundLootRoll(BigInt(matchId), round), contract.getMyRoundLootReward(BigInt(matchId), round)]);
+        return { round, handles: handles.map(String) };
+      }));
+      const decrypted = await sdk.decryption.decryptValues(rows.flatMap((row) => row.handles).map((encryptedValue) => ({ encryptedValue, contractAddress: CONTRACT_ADDRESS })));
+      const actionNames = ['Infiltrate', 'Steal', 'Sabotage', 'Scan', 'Evade', 'Extract'];
+      const history = rows.map(({ round, handles }) => {
+        const [actionHandle, pointsHandle, damageHandle, lootRollHandle, lootRewardHandle] = handles;
+        const actionCode = decryptedValue(decrypted, actionHandle);
+        const lootRoll = decryptedValue(decrypted, lootRollHandle);
+        return { round, action: actionCode !== undefined && actionCode >= 0n && actionCode <= 5n ? actionNames[Number(actionCode)] : 'Unavailable', points: String(decryptedValue(decrypted, pointsHandle) ?? '—'), damage: String(decryptedValue(decrypted, damageHandle) ?? '—'), lootRoll: lootRoll === undefined ? '—' : String(lootRoll), lootReward: String(decryptedValue(decrypted, lootRewardHandle) ?? '—') };
+      });
+      setRoundHistory(history);
+      setRoundHistoryStatus('Your private history for ' + history.length + ' resolved round(s). Only this connected player can decrypt these values.');
+      setStatus('Private round history decrypted successfully.');
+    } catch (error) { setRoundHistoryStatus(errorMessage(error)); setStatus('Round history decryption failed: ' + errorMessage(error)); }
     finally { setBusy(false); }
   }
 
@@ -543,12 +624,13 @@ export default function WalletPanel() {
         </div>
         <div className="command-header-actions">
           <span className={`command-network ${network === 'Sepolia' ? 'is-online' : ''}`}><i/>{network}</span>
+          <button className="command-button command-sound-toggle" onClick={() => setSoundEnabled((enabled) => !enabled)} aria-pressed={soundEnabled} title={soundEnabled ? 'Mute interface sounds' : 'Enable interface sounds'}>{soundEnabled ? 'SOUND ON' : 'SOUND OFF'}</button>
           <button className="command-connect" onClick={connectWallet} disabled={busy}><Wallet size={15}/>{busy ? 'CONNECTING…' : account ? shortAddress(account) : 'CONNECT WALLET'}</button>
         </div>
       </div>
 
       <div className="command-toolbar">
-        <label className="command-field"><span>MATCH ID</span><input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setPublicWinner(0); setShareUrl(''); }} placeholder="Enter match ID" inputMode="numeric"/></label>
+        <label className="command-field"><span>MATCH ID</span><input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setPublicWinner(0); setShareUrl(''); setRoundHistory([]); setPrivateResult('Not decrypted yet. Only your wallet can request your private values.'); }} placeholder="Enter match ID" inputMode="numeric"/></label>
         <button className="command-button primary" onClick={createMatch} disabled={busy || !account}><Swords size={15}/> CREATE MATCH</button>
         <button className="command-button" onClick={() => joinMatch()} disabled={busy || !account || !matchId}>JOIN MATCH</button>
         <button className="command-button" onClick={() => refreshMatch().then(() => setStatus(`Match #${matchId} refreshed from Sepolia.`)).catch((error) => setStatus(errorMessage(error)))} disabled={busy || !account || !matchId}><RefreshCw size={14}/> SYNC</button>
@@ -606,7 +688,7 @@ export default function WalletPanel() {
         <div className="command-action-zone">
           <div className="command-section-label"><span>01 // SELECT YOUR MOVE</span><small>ONLY YOU CAN SEE YOUR SELECTION</small></div>
           <div className="command-action-grid">
-            {ACTIONS.map(([value, label], index) => <button key={value} className={`command-action-card ${action === value ? 'is-selected' : ''}`} onClick={() => setAction(value)} disabled={busy || !isPlayer || matchInfo?.status !== 2n || (roleLabel === 'CREATOR' ? matchInfo?.creatorSubmitted : matchInfo?.opponentSubmitted)}>
+            {ACTIONS.map(([value, label], index) => <button key={value} className={`command-action-card ${action === value ? 'is-selected' : ''}`} onClick={() => { setAction(value); playSound('select'); }} disabled={busy || !isPlayer || matchInfo?.status !== 2n || (roleLabel === 'CREATOR' ? matchInfo?.creatorSubmitted : matchInfo?.opponentSubmitted)}>
               <span className="command-action-index">0{index + 1}</span><strong>{label}</strong><small>{actionDetails[value]}</small><span className="command-action-check">{action === value ? '✓' : '+'}</span>
             </button>)}
           </div>
@@ -618,10 +700,24 @@ export default function WalletPanel() {
         </div>
         <aside className="command-side-actions">
           <div className="command-section-label"><span>02 // PRIVATE INTEL</span><small>WALLET-ONLY DECRYPTION</small></div>
-          <div className="command-private-card"><div className="command-private-icon"><LockKeyhole size={20}/></div><strong>Your stats stay yours.</strong><p>Decrypt your score, health, shards and mission bonus. These values are never shown to your opponent.</p><button className="command-button" onClick={decryptPrivateState} disabled={busy || !account || !isPlayer || !matchInfo || matchInfo.status !== 3n}>DECRYPT MY STATS</button>{privateResult && <div className="command-private-result">{privateResult}</div>}</div>
+          <div className="command-private-card"><div className="command-private-icon"><LockKeyhole size={20}/></div><strong>Your stats stay yours.</strong><p>Decrypt your score, health, shards and mission bonus. These values are never shown to your opponent.</p><button className="command-button" onClick={decryptPrivateState} disabled={busy || !account || !isPlayer || !matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n)}>DECRYPT MY STATS</button><button className="command-button command-history-button" onClick={decryptRoundHistory} disabled={busy || !account || !isPlayer || !matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n)}>DECRYPT MY ROUND LOG</button>{privateResult && <div className="command-private-result">{privateResult}</div>}</div>
           <div className="command-rules"><span>WIN CONDITION</span><p>Highest final total wins, including the secret mission bonus. Equal totals produce a draw.</p><small>PUBLIC: WINNER ONLY · PRIVATE: ALL SCORES & STATS</small></div>
         </aside>
       </div>
+
+      <section className="command-round-log">
+        <div className="command-section-label"><span>03 // YOUR ROUND-BY-ROUND INTEL</span><small>PRIVATE TO YOUR WALLET</small></div>
+        <p className="command-round-log-status">{roundHistoryStatus}</p>
+        {roundHistory.length > 0 && <div className="command-round-log-grid">
+          {roundHistory.map((item) => <article className="command-round-log-card" key={item.round}>
+            <div className="command-round-log-heading"><strong>ROUND {String(item.round).padStart(2, '0')}</strong><span>{item.action}</span></div>
+            <div className="command-round-log-stats">
+              <div><small>POINTS</small><b>{item.points}</b></div><div><small>DAMAGE</small><b>{item.damage}</b></div>
+              <div><small>LOOT ROLL</small><b>{item.lootRoll}</b></div><div><small>LOOT BONUS</small><b>{item.lootReward}</b></div>
+            </div>
+          </article>)}
+        </div>}
+      </section>
 
       <div className={`command-activity ${busy ? 'is-busy' : ''}`} role="status" aria-live="polite"><span className="command-activity-icon">{busy ? <RefreshCw size={16}/> : <Activity size={16}/>}</span><div><small>OPERATIONS FEED</small><p>{status}</p></div></div>
       <div className="command-footer-note"><span>FHE ENCRYPTION ACTIVE</span><span> · </span><span>SEPOLIA TESTNET</span><span> · </span><span>MATCH IDS GENERATED ON-CHAIN</span></div>

@@ -162,3 +162,19 @@
 @keyframes command-spin{to{transform:rotate(360deg)}}
 @media(max-width:800px){.command-header{align-items:flex-start;flex-direction:column}.command-header-actions{width:100%;justify-content:space-between}.command-play-grid{grid-template-columns:1fr}.command-side-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}.command-side-actions .command-section-label{grid-column:1/-1;margin:0}.command-rules{margin:0}}
 @media(max-width:560px){.command-header,.command-toolbar,.command-lobby,.command-matchboard,.command-play-grid{padding-left:15px;padding-right:15px}.command-header{padding-top:21px;padding-bottom:20px}.command-brand{align-items:flex-start}.command-brand h2{font-size:19px}.command-emblem{width:40px;height:40px}.command-toolbar{align-items:stretch}.command-field{width:100%}.command-field input{width:100%}.command-toolbar>.command-button{flex:1;min-width:calc(50% - 5px)}.command-invite{align-items:stretch;flex-direction:column;padding:12px 15px}.command-board-head h3{font-size:14px}.command-rounds{gap:4px}.command-round{justify-content:center;flex-direction:column;gap:3px;padding:8px 2px}.command-round.is-resolved:after{display:none}.command-players{grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr);gap:5px}.command-player{gap:7px;padding:9px 7px}.command-player-avatar{width:30px;height:30px;font-size:12px}.command-player-copy small{font-size:6px}.command-player-copy strong{font-size:9px}.command-player-copy>span{font-size:6px}.command-player-state svg{width:14px}.command-versus{width:28px;height:28px;font-size:7px}.command-winner,.command-pending-result{margin-left:15px;margin-right:15px}.command-winner{align-items:flex-start;flex-wrap:wrap;padding:13px}.command-winner h3{font-size:16px}.command-verified{margin-left:60px}.command-pending-result{align-items:flex-start;flex-direction:column}.command-action-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.command-action-card{min-height:105px;padding:11px}.command-action-controls{flex-direction:column}.command-side-actions{display:flex;flex-direction:column}.command-activity{margin-left:15px;margin-right:15px}.command-footer-note{padding-left:15px;padding-right:15px;line-height:1.8}}
+
+/* VEILRUN private round intelligence and optional sound feedback */
+.command-sound-toggle{min-width:84px;color:#9fe8dc;border-color:#426c6a;background:#102324}
+.command-history-button{margin-top:8px;border-color:#5b5688;color:#c7bdff;background:#211e36}
+.command-round-log{padding:18px 30px 22px;border-top:1px solid #273247;background:#0d1523}
+.command-round-log-status{margin:0 0 12px;color:#94a4ba;font-size:10px;line-height:1.6}
+.command-round-log-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:9px}
+.command-round-log-card{padding:12px;border:1px solid #34445b;border-radius:9px;background:linear-gradient(145deg,#172235,#101a29)}
+.command-round-log-heading{display:flex;justify-content:space-between;gap:8px;margin-bottom:11px}
+.command-round-log-heading strong{color:#8ce6d8;font:9px 'DM Mono',monospace;letter-spacing:.1em}
+.command-round-log-heading span{color:#e7edf8;font-size:10px;font-weight:700}
+.command-round-log-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.command-round-log-stats div{display:grid;gap:4px}
+.command-round-log-stats small{color:#8192aa;font:7px 'DM Mono',monospace;letter-spacing:.1em}
+.command-round-log-stats b{color:#e0e8f4;font:12px 'DM Mono',monospace}
+@media(max-width:560px){.command-round-log{padding:16px 15px}.command-header-actions{gap:7px}.command-sound-toggle{min-width:72px;padding:0 8px;font-size:8px}}
