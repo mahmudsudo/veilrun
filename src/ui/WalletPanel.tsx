@@ -152,12 +152,16 @@ export default function WalletPanel() {
       const accounts = Array.isArray(args[0]) ? args[0].map(String) : [];
       setAccount(accounts[0] ?? '');
       setMatchInfo(undefined);
+      setRoundHistory([]);
+      setPrivateResult('Connect and refresh the match to decrypt this wallet’s private stats.');
       setStatus(accounts[0] ? 'Wallet account changed. Refresh the match before continuing.' : 'Wallet disconnected. Connect a wallet to continue.');
     };
     const onChainChanged = (...args: unknown[]) => {
       const chainId = String(args[0] ?? '').toLowerCase();
       setNetwork(chainId === '0xaa36a7' ? 'Sepolia' : 'Wrong network');
       setMatchInfo(undefined);
+      setRoundHistory([]);
+      setPrivateResult('Reconnect on Sepolia to decrypt private stats.');
       setStatus(chainId === '0xaa36a7' ? 'Network changed to Sepolia. Refresh the match before continuing.' : 'Wrong network selected. Switch MetaMask to Sepolia.');
     };
     window.addEventListener('popstate', onPopState);
@@ -626,7 +630,7 @@ export default function WalletPanel() {
       </div>
 
       <div className="command-toolbar">
-        <label className="command-field"><span>MATCH ID</span><input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setPublicWinner(0); setShareUrl(''); }} placeholder="Enter match ID" inputMode="numeric"/></label>
+        <label className="command-field"><span>MATCH ID</span><input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setPublicWinner(0); setShareUrl(''); setRoundHistory([]); setPrivateResult('Not decrypted yet. Only your wallet can request your private values.'); }} placeholder="Enter match ID" inputMode="numeric"/></label>
         <button className="command-button primary" onClick={createMatch} disabled={busy || !account}><Swords size={15}/> CREATE MATCH</button>
         <button className="command-button" onClick={() => joinMatch()} disabled={busy || !account || !matchId}>JOIN MATCH</button>
         <button className="command-button" onClick={() => refreshMatch().then(() => setStatus(`Match #${matchId} refreshed from Sepolia.`)).catch((error) => setStatus(errorMessage(error)))} disabled={busy || !account || !matchId}><RefreshCw size={14}/> SYNC</button>
