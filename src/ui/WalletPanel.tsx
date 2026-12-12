@@ -49,6 +49,8 @@ type MatchInfo = {
 };
 type LobbyMatch = { id: string; creator: string };
 type PrivateRoundResult = { round: number; action: string; points: string; damage: string; lootRoll: string; lootReward: string };
+type CompetitionMatch = { id: string; creator: string; opponent: string; winner: number };
+type LeaderboardEntry = { address: string; wins: number; draws: number; matches: number };
 function decryptedValue(values: Record<string, bigint>, handle: string): bigint | undefined {
   if (values[handle] !== undefined) return values[handle];
   return Object.entries(values).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
@@ -134,6 +136,11 @@ export default function WalletPanel() {
   const [privateResult, setPrivateResult] = useState('Not decrypted yet. Only your wallet can request your private values.');
   const [roundHistory, setRoundHistory] = useState<PrivateRoundResult[]>([]);
   const [roundHistoryStatus, setRoundHistoryStatus] = useState('Decrypt your completed rounds to review your private results.');
+  const [competitionMatches, setCompetitionMatches] = useState<CompetitionMatch[]>([]);
+  const [competitionStatus, setCompetitionStatus] = useState('Load the public match archive to see completed operations and verified winners.');
+  const [competitionLoaded, setCompetitionLoaded] = useState(false);
+  const [competitionBusy, setCompetitionBusy] = useState(false);
+  const [visibleCompletedCount, setVisibleCompletedCount] = useState(10);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const [status, setStatus] = useState('Connect a wallet to create or join a Sepolia match.');
@@ -335,6 +342,46 @@ export default function WalletPanel() {
     const available = found.filter((item): item is LobbyMatch => item !== null).reverse();
     setOpenMatches(available);
     setStatus(available.length ? `Lobby refreshed: ${available.length} open match(es) found in the latest 50 IDs.` : 'Lobby refreshed: no open matches found in the latest 50 IDs. Create a new match.');
+  }
+
+  async function loadCompetitionData() {
+    setCompetitionBusy(true);
+    try {
+      if (!account) throw new Error('Connect a Sepolia wallet to read the public match archive.');
+      const contract = await getContract();
+      const nextId = BigInt(await contract.nextMatchId());
+      const total = Number(nextId - 1n);
+      if (total < 1) {
+        setCompetitionMatches([]);
+        setCompetitionLoaded(true);
+        setCompetitionStatus('No matches have been created on this deployment yet.');
+        return;
+      }
+      const indexed: CompetitionMatch[] = [];
+      const batchSize = 20;
+      for (let start = 1; start < Number(nextId); start += batchSize) {
+        const end = Math.min(start + batchSize, Number(nextId));
+        const batch = await Promise.all(Array.from({ length: end - start }, async (_, offset) => {
+          const id = BigInt(start + offset);
+          try {
+            const info = await contract.getMatchInfo(id);
+            if (BigInt(info.status) !== 3n) return null;
+            const winnerCode = Number(await contract.winner(id));
+            return { id: id.toString(), creator: String(info.creator), opponent: String(info.opponent), winner: winnerCode >= 0 && winnerCode <= 3 ? winnerCode : 0 } satisfies CompetitionMatch;
+          } catch { return null; }
+        }));
+        indexed.push(...batch.filter((item): item is CompetitionMatch => item !== null));
+        setCompetitionStatus(`Reading public match records: ${Math.min(end - 1, total)} / ${total} IDs checked…`);
+      }
+      indexed.sort((a, b) => Number(b.id) - Number(a.id));
+      setCompetitionMatches(indexed);
+      setVisibleCompletedCount(10);
+      setCompetitionLoaded(true);
+      const verified = indexed.filter((item) => item.winner > 0).length;
+      const pending = indexed.length - verified;
+      setCompetitionStatus(`Archive updated: ${indexed.length} completed matches · ${verified} verified results${pending ? ` · ${pending} awaiting winner publication` : ''}. Private scores and actions are not indexed.`);
+    } catch (error) { setCompetitionStatus(`Archive unavailable: ${errorMessage(error)}`); }
+    finally { setCompetitionBusy(false); }
   }
 
   async function connectWallet() {
@@ -601,6 +648,25 @@ export default function WalletPanel() {
     }
   }
 
+  const leaderboard = (() => {
+    const table = new Map<string, LeaderboardEntry>();
+    const getEntry = (address: string) => {
+      const key = address.toLowerCase();
+      let entry = table.get(key);
+      if (!entry) { entry = { address, wins: 0, draws: 0, matches: 0 }; table.set(key, entry); }
+      return entry;
+    };
+    for (const match of competitionMatches) {
+      if (match.winner < 1 || match.winner > 3) continue;
+      const creator = getEntry(match.creator), opponent = getEntry(match.opponent);
+      creator.matches += 1; opponent.matches += 1;
+      if (match.winner === 1) creator.wins += 1;
+      else if (match.winner === 2) opponent.wins += 1;
+      else { creator.draws += 1; opponent.draws += 1; }
+    }
+    return [...table.values()].sort((a, b) => b.wins - a.wins || (b.wins / Math.max(1, b.matches)) - (a.wins / Math.max(1, a.matches)) || b.matches - a.matches || a.address.localeCompare(b.address));
+  })();
+  const visibleCompletedMatches = competitionMatches.slice(0, visibleCompletedCount);
   const statusLabel = !matchInfo ? 'Awaiting match' : matchInfo.status === 1n ? 'Waiting for rival' : matchInfo.status === 2n ? 'In progress' : matchInfo.status === 3n ? 'Match complete' : 'Unknown';
   const bothSubmitted = Boolean(matchInfo?.creatorSubmitted && matchInfo?.opponentSubmitted);
   const isPlayer = Boolean(account && matchInfo && (account.toLowerCase() === matchInfo.creator.toLowerCase() || account.toLowerCase() === matchInfo.opponent.toLowerCase()));
@@ -717,6 +783,39 @@ export default function WalletPanel() {
             </div>
           </article>)}
         </div>}
+      </section>
+
+      <section className="command-competition">
+        <div className="command-competition-heading">
+          <div><span className="kicker">PUBLIC INTELLIGENCE // SEPOLIA</span><h3>THE COMPETITION BOARD</h3><p>Verified outcomes are public. Private round data stays encrypted.</p></div>
+          <button className="command-button primary" onClick={loadCompetitionData} disabled={competitionBusy || !account}><RefreshCw size={14}/>{competitionBusy ? 'INDEXING…' : competitionLoaded ? 'REFRESH ARCHIVE' : 'LOAD ARCHIVE'}</button>
+        </div>
+        <p className="command-competition-status" aria-live="polite">{competitionStatus}</p>
+        {competitionLoaded && <>
+          <div className="command-competition-grid">
+            <section className="command-leaderboard">
+              <div className="command-section-label"><span><Trophy size={13}/> OPERATORS LEADERBOARD</span><small>{leaderboard.length} RANKED OPERATORS</small></div>
+              {leaderboard.length === 0 ? <p className="command-empty">No verified results yet. A match enters the rankings after its Zama proof is published on-chain.</p> :
+                <div className="command-leaderboard-list">{leaderboard.slice(0, 10).map((entry, index) => <article className="command-leaderboard-row" key={entry.address.toLowerCase()}>
+                  <span className="command-rank">{String(index + 1).padStart(2, '0')}</span><div className="command-operator"><strong>{shortAddress(entry.address)}</strong><small>{entry.matches} MATCHES · {entry.draws} DRAWS</small></div>
+                  <div className="command-record"><strong>{entry.wins} W</strong><small>{(entry.wins / Math.max(1, entry.matches) * 100).toFixed(1)}% WIN RATE</small></div>
+                </article>)}</div>}
+              <p className="command-board-footnote">Ranked by wins, then win rate, then matches played. Draws count as matches but not wins.</p>
+            </section>
+            <section className="command-completed">
+              <div className="command-section-label"><span><Activity size={13}/> COMPLETED OPERATIONS</span><small>{competitionMatches.length} TOTAL</small></div>
+              {competitionMatches.length === 0 ? <p className="command-empty">No completed matches found on this deployment.</p> :
+                <div className="command-completed-list">{visibleCompletedMatches.map((match) => <article className="command-completed-card" key={match.id}>
+                  <div className="command-completed-top"><strong>OPERATION #{match.id}</strong><span className={match.winner ? 'is-verified' : 'is-pending'}>{match.winner ? 'VERIFIED' : 'RESULT PENDING'}</span></div>
+                  <div className="command-completed-players"><span>{shortAddress(match.creator)}</span><b>VS</b><span>{shortAddress(match.opponent)}</span></div>
+                  <div className="command-completed-result">{match.winner === 1 ? 'CREATOR WINS' : match.winner === 2 ? 'CHALLENGER WINS' : match.winner === 3 ? 'DRAW' : 'AWAITING ZAMA PROOF'}</div>
+                  <button className="command-button" onClick={() => { setMatchId(match.id); updateMatchUrl(match.id); void refreshMatch(match.id).catch((error) => setStatus(errorMessage(error))); }}>VIEW MATCH</button>
+                </article>)}</div>}
+              {competitionMatches.length > visibleCompletedCount && <button className="command-button command-load-more" onClick={() => setVisibleCompletedCount((count) => count + 10)}>LOAD 10 MORE MATCHES</button>}
+            </section>
+          </div>
+          <p className="command-privacy-footnote"><LockKeyhole size={12}/> This board reads only match participants, completion status and the contract's public winner code. It never reads encrypted scores, actions, loot rolls or secret missions.</p>
+        </>}
       </section>
 
       <div className={`command-activity ${busy ? 'is-busy' : ''}`} role="status" aria-live="polite"><span className="command-activity-icon">{busy ? <RefreshCw size={16}/> : <Activity size={16}/>}</span><div><small>OPERATIONS FEED</small><p>{status}</p></div></div>
