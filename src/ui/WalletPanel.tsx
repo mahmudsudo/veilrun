@@ -12,6 +12,7 @@ const ABI = [
   'event RoundAdvanced(uint256 indexed matchId, uint8 newRound)',
   'event RoundResolved(uint256 indexed matchId, uint8 indexed round)',
   'event MatchResolved(uint256 indexed matchId)',
+  'event WinnerRevealed(uint256 indexed matchId, uint8 indexed winner)',
   'function createMatch() returns (uint256)',
   'function joinMatch(uint256 matchId)',
   'function submitAction(uint256 matchId, bytes32 encryptedAction, bytes inputProof)',
@@ -22,6 +23,9 @@ const ABI = [
   'function getMyHealth(uint256 matchId) view returns (bytes32)',
   'function getMyShardCount(uint256 matchId) view returns (bytes32)',
   'function getMyObjectiveBonus(uint256 matchId) view returns (bytes32)',
+  'function getWinnerHandle(uint256 matchId) view returns (bytes32)',
+  'function winner(uint256 matchId) view returns (uint8)',
+  'function finalizeWinner(uint256 matchId, uint8 clearWinner, bytes decryptionProof)',
 ] as const;
 
 const ACTIONS = [
@@ -80,6 +84,8 @@ export default function WalletPanel() {
   const [shareUrl, setShareUrl] = useState('');
   const [lastSynced, setLastSynced] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [publicWinner, setPublicWinner] = useState(0);
+  const [encryptionReady, setEncryptionReady] = useState(false);
   const syncInFlight = useRef(false);
 
   useEffect(() => {
@@ -121,9 +127,10 @@ export default function WalletPanel() {
       syncInFlight.current = true;
       setIsSyncing(true);
       try {
-        const [chain, info] = await Promise.all([provider.getNetwork(), readContract.getMatchInfo(id)]);
+        const [chain, info, winnerCode] = await Promise.all([provider.getNetwork(), readContract.getMatchInfo(id), readContract.winner(id)]);
         if (!active || chain.chainId !== SEPOLIA_CHAIN_ID) return;
         const next = readMatch(info);
+        setPublicWinner(Number(winnerCode));
         setMatchInfo((previous) => {
           // Avoid needless renders while preserving a newly selected match.
           if (previous && previous.creator === next.creator && previous.opponent === next.opponent &&
@@ -139,12 +146,17 @@ export default function WalletPanel() {
         if (active) setIsSyncing(false);
       }
     };
-    const onChainEvent = () => { void sync(); };
-    const eventNames = ['PlayerJoined', 'ActionSubmitted', 'RoundAdvanced', 'RoundResolved', 'MatchResolved'];
+    const onChainEvent = (eventName: string) => {
+      void sync();
+      if (eventName === 'RoundResolved') setStatus('Round resolved on-chain. Both players are being synchronized; the next round is ready when the match state updates.');
+      if (eventName === 'MatchResolved') setStatus('Final round confirmed. The encrypted totals are being compared; only the winner will be made public.');
+      if (eventName === 'WinnerRevealed') setStatus('Winner verified on-chain. Both players can now see the match outcome; individual scores remain private.');
+    };
+    const eventNames = ['PlayerJoined', 'ActionSubmitted', 'RoundAdvanced', 'RoundResolved', 'MatchResolved', 'WinnerRevealed'];
     for (const eventName of eventNames) {
       try {
         const filter = (readContract.filters as any)[eventName](id);
-        void readContract.on(filter, onChainEvent);
+        void readContract.on(filter, () => onChainEvent(eventName));
       } catch { /* Polling remains available if an RPC does not support subscriptions. */ }
     }
     void sync();
@@ -217,8 +229,9 @@ export default function WalletPanel() {
   async function refreshMatch(id = matchId) {
     if (!/^\d+$/.test(id) || BigInt(id) < 1n) throw new Error('Enter a valid positive match ID.');
     const contract = await getContract();
-    const info = await contract.getMatchInfo(BigInt(id));
+    const [info, winnerCode] = await Promise.all([contract.getMatchInfo(BigInt(id)), contract.winner(BigInt(id))]);
     setMatchInfo(readMatch(info));
+    setPublicWinner(Number(winnerCode));
     setMatchId(id);
     updateMatchUrl(id);
     return readMatch(info);
@@ -253,7 +266,7 @@ export default function WalletPanel() {
       await ensureSepolia();
       setAccount(accounts[0]);
       await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus(`Connected ${shortAddress(accounts[0])} on Sepolia. Zama encryption client initialized.`);
+      setStatus(`Connected ${shortAddress(accounts[0])} on Sepolia. Zama client is ready; the FHE worker will initialize on your first action and be reused for later rounds.`);
       if (matchId) {
         try { await refreshMatch(matchId); } catch (error) { setMatchInfo(undefined); setStatus(`Wallet connected. ${errorMessage(error)}`); }
       }
@@ -343,9 +356,16 @@ export default function WalletPanel() {
       if (!receipt || receipt.status !== 1) throw new Error("Resolve round transaction failed.");
       const updated = readMatch(await contract.getMatchInfo(BigInt(matchId)));
       setMatchInfo(updated);
-      setStatus(updated.status === 3n
-        ? "Match #" + matchId + " is resolved after round 5. Decrypt your private stats to view your own final score; scores are not publicly revealed."
-        : "Round resolved. Match #" + matchId + " advanced to round " + updated.currentRound + ". Both players can submit their next encrypted action.");
+      if (updated.status === 3n) {
+        setStatus("Final round confirmed. Comparing encrypted total scores and preparing a verifiable public winner…");
+        try {
+          await publishWinner();
+        } catch (error) {
+          setStatus("Match resolved. Winner publication is pending: " + errorMessage(error) + " Either player can retry with PUBLISH RESULT.");
+        }
+      } else {
+        setStatus("Round resolved on-chain. Match #" + matchId + " advanced to round " + updated.currentRound + ". Both players can submit their next encrypted action.");
+      }
     } catch (error) { setStatus("Resolve round failed: " + errorMessage(error)); }
     finally { setBusy(false); }
   }
@@ -363,9 +383,10 @@ export default function WalletPanel() {
       const isOpponent = info.opponent.toLowerCase() === account.toLowerCase();
       if (!isCreator && !isOpponent) throw new Error("The connected wallet is not a player in this match.");
       if ((isCreator && info.creatorSubmitted) || (isOpponent && info.opponentSubmitted)) throw new Error("You have already submitted an action for this round. Wait for the other player and round resolution.");
-      setStatus('Preparing the Zama encryption client…');
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus('Preparing the FHE runtime and public encryption key. First-time setup can take several minutes; keep this tab open. No action plaintext is sent to the chain…');
+      setStatus(encryptionReady
+        ? 'Encrypting this round with your existing Zama FHE session…'
+        : 'First action: starting the Zama FHE worker and loading its public encryption key. This setup is reused for later rounds; keep this tab open…');
       // Zama's per-request timeout does not cover its one-time initialization
       // (chain metadata, ~50 MB public key download, and WASM startup). Do not
       // race that initialization with an application-level timeout: doing so
@@ -383,6 +404,7 @@ export default function WalletPanel() {
         window.clearTimeout(slowNoticeTimer);
       }
       if (!encrypted?.encryptedValues?.[0] || !encrypted.inputProof) throw new Error('The encryption service returned an incomplete ciphertext/proof. No transaction was sent.');
+      setEncryptionReady(true);
       setStatus('Encryption complete. Waiting for wallet approval to submit the encrypted action…');
       const tx = await contract.submitAction(BigInt(matchId), encrypted.encryptedValues[0], encrypted.inputProof);
       setStatus(`Encrypted action submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
@@ -392,6 +414,33 @@ export default function WalletPanel() {
       await refreshMatch(matchId);
     } catch (error) { setStatus(`Submit action failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
+  }
+
+  async function publishWinner() {
+    if (!/^\\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
+    const contract = await getContract();
+    const id = BigInt(matchId);
+    const alreadyPublished = Number(await contract.winner(id));
+    if (alreadyPublished !== 0) {
+      setPublicWinner(alreadyPublished);
+      setStatus('Winner already verified on-chain. Individual scores remain private.');
+      return;
+    }
+    setStatus('Requesting Zama public decryption of the encrypted winner bit…');
+    const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
+    const handle = String(await contract.getWinnerHandle(id));
+    const result = await sdk.decryption.decryptPublicValues([handle]);
+    const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()];
+    if (typeof clear !== 'bigint' || clear < 1n || clear > 3n) {
+      throw new Error('Zama returned an invalid winner result. No result was published.');
+    }
+    const code = Number(clear);
+    setStatus('Zama proof received. Waiting for wallet approval to verify and publish the winner…');
+    const tx = await contract.finalizeWinner(id, code, result.decryptionProof);
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) throw new Error('Winner verification transaction failed.');
+    setPublicWinner(code);
+    setStatus('Winner cryptographically verified and published on-chain. The players’ exact scores remain private.');
   }
 
   async function decryptPrivateState() {
