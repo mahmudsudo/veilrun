@@ -389,6 +389,7 @@ export default function WalletPanel() {
       }
       setMatchInfo(info);
       setStatus(`Match #${createdId} created successfully in block ${receipt.blockNumber}. Share the match link with your opponent.`);
+      playSound('success');
     } catch (error) {
       logTransactionError('CREATE MATCH', error, account);
       setStatus(errorMessage(error));
@@ -417,6 +418,7 @@ export default function WalletPanel() {
       updateMatchUrl(id);
       setMatchInfo(updated);
       setStatus(`Joined match #${id} successfully in block ${receipt.blockNumber}. Both players can now submit encrypted actions.`);
+      playSound('success');
       await refreshLobby().catch(() => undefined);
     } catch (error) {
       logTransactionError('JOIN MATCH', error, account);
@@ -441,6 +443,7 @@ export default function WalletPanel() {
       if (!receipt || receipt.status !== 1) throw new Error("Resolve round transaction failed.");
       const updated = readMatch(await contract.getMatchInfo(BigInt(matchId)));
       setMatchInfo(updated);
+      playSound('resolve');
       if (updated.status === 3n) {
         setStatus("Final round confirmed. Comparing encrypted total scores and preparing a verifiable public winner…");
         try {
@@ -496,6 +499,7 @@ export default function WalletPanel() {
       const receipt = await tx.wait();
       if (!receipt || receipt.status !== 1) throw new Error('Encrypted action transaction failed.');
       setStatus(`Encrypted action confirmed in block ${receipt.blockNumber}. Your action was not sent in plaintext.`);
+      playSound('success');
       await refreshMatch(matchId);
     } catch (error) { setStatus(`Submit action failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
@@ -696,6 +700,20 @@ export default function WalletPanel() {
           <div className="command-rules"><span>WIN CONDITION</span><p>Highest final total wins, including the secret mission bonus. Equal totals produce a draw.</p><small>PUBLIC: WINNER ONLY · PRIVATE: ALL SCORES & STATS</small></div>
         </aside>
       </div>
+
+      <section className="command-round-log">
+        <div className="command-section-label"><span>03 // YOUR ROUND-BY-ROUND INTEL</span><small>PRIVATE TO YOUR WALLET</small></div>
+        <p className="command-round-log-status">{roundHistoryStatus}</p>
+        {roundHistory.length > 0 && <div className="command-round-log-grid">
+          {roundHistory.map((item) => <article className="command-round-log-card" key={item.round}>
+            <div className="command-round-log-heading"><strong>ROUND {String(item.round).padStart(2, '0')}</strong><span>{item.action}</span></div>
+            <div className="command-round-log-stats">
+              <div><small>POINTS</small><b>{item.points}</b></div><div><small>DAMAGE</small><b>{item.damage}</b></div>
+              <div><small>LOOT ROLL</small><b>{item.lootRoll}</b></div><div><small>LOOT BONUS</small><b>{item.lootReward}</b></div>
+            </div>
+          </article>)}
+        </div>}
+      </section>
 
       <div className={`command-activity ${busy ? 'is-busy' : ''}`} role="status" aria-live="polite"><span className="command-activity-icon">{busy ? <RefreshCw size={16}/> : <Activity size={16}/>}</span><div><small>OPERATIONS FEED</small><p>{status}</p></div></div>
       <div className="command-footer-note"><span>FHE ENCRYPTION ACTIVE</span><span> · </span><span>SEPOLIA TESTNET</span><span> · </span><span>MATCH IDS GENERATED ON-CHAIN</span></div>
