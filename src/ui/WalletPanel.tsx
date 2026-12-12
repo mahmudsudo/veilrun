@@ -174,59 +174,44 @@ export default function WalletPanel() {
     };
   }, []);
 
-  // Keep both players' views in sync without requiring a manual page refresh.
-  // Contract events provide fast updates; polling is the recovery path for missed events.
+  // Poll state with direct eth_call requests. Avoid persistent JSON-RPC filters:
+  // load-balanced Sepolia RPC backends may not share filter IDs, causing "filter not found".
   useEffect(() => {
-    if (!account || !/^\d+$/.test(matchId) || BigInt(matchId) < 1n || !window.ethereum) return;
+    if (!account || !/^\\d+$/.test(matchId) || BigInt(matchId) < 1n || !window.ethereum) return;
     let active = true;
     let interval: ReturnType<typeof setInterval> | undefined;
+    let syncing = false;
     const id = BigInt(matchId);
     const provider = new BrowserProvider(window.ethereum as never);
     const readContract = new Contract(CONTRACT_ADDRESS, ABI, provider);
     const sync = async () => {
-      if (!active || syncInFlight.current) return;
-      syncInFlight.current = true;
+      if (!active || syncing) return;
+      syncing = true;
       setIsSyncing(true);
       try {
-        const [chain, info, winnerCode] = await Promise.all([provider.getNetwork(), readContract.getMatchInfo(id), readContract.winner(id)]);
+        const [chain, info, winnerCode] = await Promise.all([
+          provider.getNetwork(), readContract.getMatchInfo(id), readContract.winner(id),
+        ]);
         if (!active || chain.chainId !== SEPOLIA_CHAIN_ID) return;
         const next = readMatch(info);
         setPublicWinner(Number(winnerCode));
         setMatchInfo((previous) => {
-          // Avoid needless renders while preserving a newly selected match.
           if (previous && previous.creator === next.creator && previous.opponent === next.opponent &&
               previous.currentRound === next.currentRound && previous.status === next.status &&
               previous.creatorSubmitted === next.creatorSubmitted && previous.opponentSubmitted === next.opponentSubmitted) return previous;
           return next;
         });
         setLastSynced(new Date().toLocaleTimeString());
-      } catch {
-        // The match may not exist on this network yet, or the RPC may be temporarily unavailable.
+      } catch (error) {
+        if (active) console.warn('[VEILRUN] Match state polling failed:', errorMessage(error));
       } finally {
-        syncInFlight.current = false;
+        syncing = false;
         if (active) setIsSyncing(false);
       }
     };
-    const onChainEvent = (eventName: string) => {
-      void sync();
-      if (eventName === 'RoundResolved') setStatus('Round resolved on-chain. Both players are being synchronized; the next round is ready when the match state updates.');
-      if (eventName === 'MatchResolved') setStatus('Final round confirmed. The encrypted totals are being compared; only the winner will be made public.');
-      if (eventName === 'WinnerRevealed') setStatus('Winner verified on-chain. Both players can now see the match outcome; individual scores remain private.');
-    };
-    const eventNames = ['PlayerJoined', 'ActionSubmitted', 'RoundAdvanced', 'RoundResolved', 'MatchResolved', 'WinnerRevealed'];
-    for (const eventName of eventNames) {
-      try {
-        const filter = (readContract.filters as any)[eventName](id);
-        void readContract.on(filter, () => onChainEvent(eventName));
-      } catch { /* Polling remains available if an RPC does not support subscriptions. */ }
-    }
     void sync();
-    interval = setInterval(() => { void sync(); }, 5000);
-    return () => {
-      active = false;
-      if (interval) clearInterval(interval);
-      void readContract.removeAllListeners().catch(() => undefined);
-    };
+    interval = setInterval(() => { void sync(); }, 7000);
+    return () => { active = false; if (interval) clearInterval(interval); };
   }, [account, matchId]);
 
   function playSound(kind: 'select' | 'success' | 'resolve') {
@@ -412,8 +397,13 @@ export default function WalletPanel() {
       if (info.status !== 1n) throw new Error('This match is not waiting for an opponent. Refresh the lobby and choose another match.');
       if (info.creator.toLowerCase() === account.toLowerCase()) throw new Error('You created this match. Connect a different wallet to join it.');
       setMatchInfo(info);
-      setStatus(`Match #${id} is open. Waiting for wallet approval to join…`);
-      const tx = await contract.joinMatch(BigInt(id));
+      setStatus(`Checking join permissions and FHE initialization for match #${id}…`);
+      // Preflight catches Solidity reverts before the wallet sends a transaction.
+      await contract.joinMatch.staticCall(BigInt(id));
+      const estimatedGas = await contract.joinMatch.estimateGas(BigInt(id));
+      const gasLimit = estimatedGas + estimatedGas / 5n;
+      setStatus(`Preflight passed. Estimated gas: ${estimatedGas.toString()}. Waiting for wallet approval…`);
+      const tx = await contract.joinMatch(BigInt(id), { gasLimit });
       setStatus(`Join transaction submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
       const receipt = await tx.wait();
       if (!receipt || receipt.status !== 1) throw new Error('The join transaction was not successful.');
