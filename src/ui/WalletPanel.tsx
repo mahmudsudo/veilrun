@@ -552,6 +552,37 @@ export default function WalletPanel() {
     finally { setBusy(false); }
   }
 
+  async function decryptRoundHistory() {
+    setBusy(true);
+    try {
+      if (!account) throw new Error('Connect your wallet first.');
+      if (!/^\\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
+      if (!matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n) || !isPlayer) throw new Error('Join an active match before decrypting your private round history.');
+      const resolvedRounds = matchInfo.status === 3n ? 5 : Number(matchInfo.currentRound - 1n);
+      if (resolvedRounds < 1) { setRoundHistory([]); setRoundHistoryStatus('No rounds have been resolved yet. Your private round log will appear after round 1.'); return; }
+      const contract = await getContract();
+      const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
+      setRoundHistoryStatus('Decrypting your own action and round outcomes…');
+      const rows = await Promise.all(Array.from({ length: resolvedRounds }, async (_, index) => {
+        const round = index + 1;
+        const handles = await Promise.all([contract.getMyAction(BigInt(matchId), round), contract.getMyRoundPoints(BigInt(matchId), round), contract.getMyRoundDamage(BigInt(matchId), round), contract.getMyRoundLootRoll(BigInt(matchId), round), contract.getMyRoundLootReward(BigInt(matchId), round)]);
+        return { round, handles: handles.map(String) };
+      }));
+      const decrypted = await sdk.decryption.decryptValues(rows.flatMap((row) => row.handles).map((encryptedValue) => ({ encryptedValue, contractAddress: CONTRACT_ADDRESS })));
+      const actionNames = ['Infiltrate', 'Steal', 'Sabotage', 'Scan', 'Evade', 'Extract'];
+      const history = rows.map(({ round, handles }) => {
+        const [actionHandle, pointsHandle, damageHandle, lootRollHandle, lootRewardHandle] = handles;
+        const actionCode = decryptedValue(decrypted, actionHandle);
+        const lootRoll = decryptedValue(decrypted, lootRollHandle);
+        return { round, action: actionCode !== undefined && actionCode >= 0n && actionCode <= 5n ? actionNames[Number(actionCode)] : 'Unavailable', points: String(decryptedValue(decrypted, pointsHandle) ?? '—'), damage: String(decryptedValue(decrypted, damageHandle) ?? '—'), lootRoll: lootRoll === undefined ? '—' : String(lootRoll), lootReward: String(decryptedValue(decrypted, lootRewardHandle) ?? '—') };
+      });
+      setRoundHistory(history);
+      setRoundHistoryStatus('Your private history for ' + history.length + ' resolved round(s). Only this connected player can decrypt these values.');
+      setStatus('Private round history decrypted successfully.');
+    } catch (error) { setRoundHistoryStatus(errorMessage(error)); setStatus('Round history decryption failed: ' + errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+
   async function copyShareLink() {
     if (!shareUrl) return;
     try {
@@ -585,6 +616,7 @@ export default function WalletPanel() {
         </div>
         <div className="command-header-actions">
           <span className={`command-network ${network === 'Sepolia' ? 'is-online' : ''}`}><i/>{network}</span>
+          <button className="command-button command-sound-toggle" onClick={() => setSoundEnabled((enabled) => !enabled)} aria-pressed={soundEnabled} title={soundEnabled ? 'Mute interface sounds' : 'Enable interface sounds'}>{soundEnabled ? 'SOUND ON' : 'SOUND OFF'}</button>
           <button className="command-connect" onClick={connectWallet} disabled={busy}><Wallet size={15}/>{busy ? 'CONNECTING…' : account ? shortAddress(account) : 'CONNECT WALLET'}</button>
         </div>
       </div>
@@ -648,7 +680,7 @@ export default function WalletPanel() {
         <div className="command-action-zone">
           <div className="command-section-label"><span>01 // SELECT YOUR MOVE</span><small>ONLY YOU CAN SEE YOUR SELECTION</small></div>
           <div className="command-action-grid">
-            {ACTIONS.map(([value, label], index) => <button key={value} className={`command-action-card ${action === value ? 'is-selected' : ''}`} onClick={() => setAction(value)} disabled={busy || !isPlayer || matchInfo?.status !== 2n || (roleLabel === 'CREATOR' ? matchInfo?.creatorSubmitted : matchInfo?.opponentSubmitted)}>
+            {ACTIONS.map(([value, label], index) => <button key={value} className={`command-action-card ${action === value ? 'is-selected' : ''}`} onClick={() => { setAction(value); playSound('select'); }} disabled={busy || !isPlayer || matchInfo?.status !== 2n || (roleLabel === 'CREATOR' ? matchInfo?.creatorSubmitted : matchInfo?.opponentSubmitted)}>
               <span className="command-action-index">0{index + 1}</span><strong>{label}</strong><small>{actionDetails[value]}</small><span className="command-action-check">{action === value ? '✓' : '+'}</span>
             </button>)}
           </div>
@@ -660,7 +692,7 @@ export default function WalletPanel() {
         </div>
         <aside className="command-side-actions">
           <div className="command-section-label"><span>02 // PRIVATE INTEL</span><small>WALLET-ONLY DECRYPTION</small></div>
-          <div className="command-private-card"><div className="command-private-icon"><LockKeyhole size={20}/></div><strong>Your stats stay yours.</strong><p>Decrypt your score, health, shards and mission bonus. These values are never shown to your opponent.</p><button className="command-button" onClick={decryptPrivateState} disabled={busy || !account || !isPlayer || !matchInfo || matchInfo.status !== 3n}>DECRYPT MY STATS</button>{privateResult && <div className="command-private-result">{privateResult}</div>}</div>
+          <div className="command-private-card"><div className="command-private-icon"><LockKeyhole size={20}/></div><strong>Your stats stay yours.</strong><p>Decrypt your score, health, shards and mission bonus. These values are never shown to your opponent.</p><button className="command-button" onClick={decryptPrivateState} disabled={busy || !account || !isPlayer || !matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n)}>DECRYPT MY STATS</button><button className="command-button command-history-button" onClick={decryptRoundHistory} disabled={busy || !account || !isPlayer || !matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n)}>DECRYPT MY ROUND LOG</button>{privateResult && <div className="command-private-result">{privateResult}</div>}</div>
           <div className="command-rules"><span>WIN CONDITION</span><p>Highest final total wins, including the secret mission bonus. Equal totals produce a draw.</p><small>PUBLIC: WINNER ONLY · PRIVATE: ALL SCORES & STATS</small></div>
         </aside>
       </div>
