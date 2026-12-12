@@ -575,12 +575,26 @@ export default function WalletPanel() {
     const result = await sdk.decryption.decryptPublicValues([handle]);
     const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()] ?? Object.entries(result.clearValues).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
     const code = winnerCodeFrom(clear);
-    if (code === 0 || !result.decryptionProof || result.decryptionProof === '0x') {
-      console.error('[VEILRUN] Winner decryption returned an unusable result:', { handle, clear, clearType: typeof clear, clearValues: result.clearValues, proofPresent: Boolean(result.decryptionProof) });
-      throw new Error('Zama returned an unusable winner value or proof. No result was published. Check the browser console for diagnostics.');
+    const proof = result.decryptionProof;
+    const proofIsValidHex = typeof proof === 'string' && /^0x(?:[0-9a-fA-F]{2})+$/.test(proof);
+    if (code === 0 || !proofIsValidHex) {
+      console.error('[VEILRUN] Winner publication precheck failed:', {
+        handle,
+        clear,
+        clearType: typeof clear,
+        parsedWinnerCode: code,
+        clearValues: result.clearValues,
+        proofType: typeof proof,
+        proofPresent: Boolean(proof),
+        proofLength: typeof proof === 'string' ? proof.length : null,
+        proofPrefix: typeof proof === 'string' ? proof.slice(0, 12) : null,
+        proofIsValidHex,
+      });
+      if (code === 0) throw new Error('Zama decrypted the winner, but the returned winner code was outside the supported range 1–3.');
+      throw new Error('Zama returned the winner value, but its decryption proof is empty or malformed. No result was published. Check the browser console diagnostics.');
     }
     setStatus('Zama proof received. Waiting for wallet approval to verify and publish the winner…');
-    const tx = await contract.finalizeWinner(id, code, result.decryptionProof);
+    const tx = await contract.finalizeWinner(id, code, proof);
     const receipt = await tx.wait();
     if (!receipt || receipt.status !== 1) throw new Error('Winner verification transaction failed.');
     setPublicWinner(code);
