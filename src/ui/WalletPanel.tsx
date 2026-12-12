@@ -560,7 +560,7 @@ export default function WalletPanel() {
     setBusy(true);
     try {
       if (!account) throw new Error('Connect your wallet first.');
-      if (!/^\\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
+      if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
       if (!matchInfo || (matchInfo.status !== 2n && matchInfo.status !== 3n) || !isPlayer) throw new Error('Join an active match before decrypting your private round history.');
       const resolvedRounds = matchInfo.status === 3n ? 5 : Number(matchInfo.currentRound - 1n);
       if (resolvedRounds < 1) { setRoundHistory([]); setRoundHistoryStatus('No rounds have been resolved yet. Your private round log will appear after round 1.'); return; }
