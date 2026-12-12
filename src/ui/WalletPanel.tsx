@@ -24,6 +24,11 @@ const ABI = [
   'function getMyHealth(uint256 matchId) view returns (bytes32)',
   'function getMyShardCount(uint256 matchId) view returns (bytes32)',
   'function getMyObjectiveBonus(uint256 matchId) view returns (bytes32)',
+  'function getMyAction(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundPoints(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundDamage(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundLootRoll(uint256 matchId, uint8 round) view returns (bytes32)',
+  'function getMyRoundLootReward(uint256 matchId, uint8 round) view returns (bytes32)',
   'function getWinnerHandle(uint256 matchId) view returns (bytes32)',
   'function winner(uint256 matchId) view returns (uint8)',
   'function finalizeWinner(uint256 matchId, uint8 clearWinner, bytes decryptionProof)',
@@ -43,6 +48,16 @@ type MatchInfo = {
   opponentSubmitted: boolean;
 };
 type LobbyMatch = { id: string; creator: string };
+type PrivateRoundResult = { round: number; action: string; points: string; damage: string; lootRoll: string; lootReward: string };
+function decryptedValue(values: Record<string, bigint>, handle: string): bigint | undefined {
+  if (values[handle] !== undefined) return values[handle];
+  return Object.entries(values).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
+}
+function winnerCodeFrom(value: bigint | boolean | string | undefined): number {
+  if (typeof value === 'boolean' || value === undefined) return 0;
+  try { const parsed = typeof value === 'bigint' ? value : BigInt(value.trim()); return parsed >= 1n && parsed <= 3n ? Number(parsed) : 0; }
+  catch { return 0; }
+}
 
 function initialMatchId() {
   if (typeof window === 'undefined') return '';
@@ -117,6 +132,10 @@ export default function WalletPanel() {
   const [matchInfo, setMatchInfo] = useState<MatchInfo>();
   const [openMatches, setOpenMatches] = useState<LobbyMatch[]>([]);
   const [privateResult, setPrivateResult] = useState('Not decrypted yet. Only your wallet can request your private values.');
+  const [roundHistory, setRoundHistory] = useState<PrivateRoundResult[]>([]);
+  const [roundHistoryStatus, setRoundHistoryStatus] = useState('Decrypt your completed rounds to review your private results.');
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const audioContextRef = useRef<AudioContext | null>(null);
   const [status, setStatus] = useState('Connect a wallet to create or join a Sepolia match.');
   const [busy, setBusy] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
@@ -205,6 +224,26 @@ export default function WalletPanel() {
       void readContract.removeAllListeners().catch(() => undefined);
     };
   }, [account, matchId]);
+
+  function playSound(kind: 'select' | 'success' | 'resolve') {
+    if (!soundEnabled || typeof window === 'undefined') return;
+    try {
+      const AudioContextConstructor = window.AudioContext;
+      if (!AudioContextConstructor) return;
+      const context = audioContextRef.current ?? new AudioContextConstructor();
+      audioContextRef.current = context;
+      if (context.state === 'suspended') void context.resume();
+      const notes = kind === 'success' ? [523.25, 659.25, 783.99] : kind === 'resolve' ? [392, 523.25, 659.25, 783.99] : [660];
+      const start = context.currentTime;
+      notes.forEach((frequency, index) => {
+        const oscillator = context.createOscillator(), gain = context.createGain();
+        const at = start + index * (kind === 'select' ? 0 : 0.095);
+        oscillator.type = 'triangle'; oscillator.frequency.setValueAtTime(frequency, at);
+        gain.gain.setValueAtTime(0.0001, at); gain.gain.exponentialRampToValueAtTime(0.055, at + 0.012); gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+        oscillator.connect(gain); gain.connect(context.destination); oscillator.start(at); oscillator.stop(at + 0.17);
+      });
+    } catch { /* Optional audio never blocks gameplay. */ }
+  }
 
   function updateMatchUrl(id: string) {
     const url = new URL(window.location.href);
@@ -309,7 +348,6 @@ export default function WalletPanel() {
         try { await refreshMatch(matchId); } catch (error) { setMatchInfo(undefined); setStatus(`Wallet connected. ${errorMessage(error)}`); }
       }
     } catch (error) {
-      logTransactionError('CREATE MATCH', error, account);
       setStatus(errorMessage(error));
     }
     finally { setBusy(false); }
@@ -351,7 +389,10 @@ export default function WalletPanel() {
       }
       setMatchInfo(info);
       setStatus(`Match #${createdId} created successfully in block ${receipt.blockNumber}. Share the match link with your opponent.`);
-    } catch (error) { setStatus(errorMessage(error)); }
+    } catch (error) {
+      logTransactionError('CREATE MATCH', error, account);
+      setStatus(errorMessage(error));
+    }
     finally { setBusy(false); }
   }
 
@@ -474,11 +515,12 @@ export default function WalletPanel() {
     const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
     const handle = String(await contract.getWinnerHandle(id));
     const result = await sdk.decryption.decryptPublicValues([handle]);
-    const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()];
-    if (typeof clear !== 'bigint' || clear < 1n || clear > 3n) {
-      throw new Error('Zama returned an invalid winner result. No result was published.');
+    const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()] ?? Object.entries(result.clearValues).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
+    const code = winnerCodeFrom(clear);
+    if (code === 0 || !result.decryptionProof || result.decryptionProof === '0x') {
+      console.error('[VEILRUN] Winner decryption returned an unusable result:', { handle, clear, clearType: typeof clear, clearValues: result.clearValues, proofPresent: Boolean(result.decryptionProof) });
+      throw new Error('Zama returned an unusable winner value or proof. No result was published. Check the browser console for diagnostics.');
     }
-    const code = Number(clear);
     setStatus('Zama proof received. Waiting for wallet approval to verify and publish the winner…');
     const tx = await contract.finalizeWinner(id, code, result.decryptionProof);
     const receipt = await tx.wait();
@@ -504,7 +546,7 @@ export default function WalletPanel() {
         { encryptedValue: shards, contractAddress: CONTRACT_ADDRESS },
         { encryptedValue: objectiveBonus, contractAddress: CONTRACT_ADDRESS },
       ]);
-      setPrivateResult(`Your private state — score ${decrypted[score] ?? 'unavailable'}, health ${decrypted[health] ?? 'unavailable'}, shards ${decrypted[shards] ?? 'unavailable'}, mission bonus ${decrypted[objectiveBonus] ?? 'unavailable'}.`);
+      setPrivateResult(`Your private state — score ${decryptedValue(decrypted, score) ?? 'unavailable'}, health ${decryptedValue(decrypted, health) ?? 'unavailable'}, shards ${decryptedValue(decrypted, shards) ?? 'unavailable'}, mission bonus ${decryptedValue(decrypted, objectiveBonus) ?? 'unavailable'}.`);
       setStatus('Private state decrypted for the connected player.');
     } catch (error) { setStatus(`Private decryption failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
