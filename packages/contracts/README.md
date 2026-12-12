@@ -1,13 +1,11 @@
 # VEILRUN contracts
 
-This is an isolated Hardhat 2 project so the existing Vite/React application and its dependencies remain unchanged.
+This is an isolated Hardhat project so the Vite/React application and contract dependencies remain separate.
 
-## Requirements
+## Requirements and verification
 
-- Node.js 20 or 22 LTS (Node 22 is suitable)
+- Node.js 20 or 22 LTS
 - npm 10+
-
-## Install and verify
 
 From this directory:
 
@@ -17,21 +15,56 @@ npm test
 npm run compile
 ```
 
-The test suite uses the FHEVM Hardhat plugin's local mock environment. It verifies encrypted input submission and the match lifecycle; this is not a substitute for a Sepolia test with real FHE encryption.
+The Hardhat suite uses the FHEVM plugin's local mock environment. It covers match creation/joining, encrypted action submission, round progression, private scoring/state, and the encrypted winner/publication flow. A passing local suite does not replace a live Sepolia test with real wallets, the Zama SDK/Relayer, and the deployed contract.
 
-## Current contract scope
+## Game rules
 
-Patch 002 establishes match creation, joining, encrypted action submission, player-scoped access to a player's own action, and a five-round lifecycle. Patch 003 adds encrypted action comparisons and private scoring. Patch 006 adds per-player encrypted secret objectives (Infiltrate, successful Steal, successful Sabotage, or Scan), a one-time private +12 mission bonus included in `getMyTotalScore`, encrypted shard inventory, and encrypted extraction eligibility. Extract scores only when the player already has at least one shard and is not sabotaged. Patch 005 adds encrypted random vault rolls (0-15) and private loot bonuses: successful uncontested Steals receive +5 for rolls 0-7, +10 for 8-11, +20 for 12-14, or +40 for 15. The roll and reward are only decryptable by the player who earned them. Random generation uses `FHE.randEuint8(16)` during round resolution; it must run in a transaction, not an `eth_call`. Patch 004 adds an encrypted 100-point health pool per player: choosing Steal while the opponent chooses Sabotage inflicts 20 encrypted damage; choosing Evade avoids this damage. Health and per-round damage are only decryptable by the player concerned. Action codes are `0` Infiltrate, `1` Steal, `2` Sabotage, `3` Scan, `4` Evade, and `5` Extract. Steal earns 10 points unless the rival sabotages; Sabotage earns 8 points when it catches a rival stealing; Extract earns 15 points unless the rival sabotages. Other valid actions earn zero. Encrypted action values outside 0-5 earn zero points for their submitter. Scores and per-round points are encrypted and only the corresponding player is granted decryption permission.
+VEILRUN is a two-player, five-round simultaneous-action game. The action codes are:
 
-The current scoring rules are a small, testable foundation for the game. They are not yet the complete facility-map, movement, persistent trap-placement, or full extraction simulation. Shard inventory and extraction eligibility are now represented confidentially, but extraction does not yet move an operator across a simulated map. Health is currently a private score-like resource and reaching zero does not yet eliminate a player.
+| Code | Action |
+|---:|---|
+| 0 | Infiltrate |
+| 1 | Steal |
+| 2 | Sabotage |
+| 3 | Scan |
+| 4 | Evade |
+| 5 | Extract |
 
-## Security notes
+- Steal earns 10 points unless the rival sabotages.
+- Sabotage earns 8 points when it catches a rival stealing.
+- Extract earns 15 points when the player has a shard and is not sabotaged.
+- A successful Steal secures an encrypted shard.
+- Sabotage catching a Steal inflicts 20 encrypted damage; Evade avoids that damage.
+- Each player receives a private encrypted objective. Completing it once grants a private +12 bonus.
+- A private FHE random loot roll is generated during round resolution. A successful uncontested Steal can receive an additional private loot reward.
+- Invalid action codes earn zero points.
 
-- Action values are accepted as `externalEuint8` plus the FHEVM input proof; there is no plaintext action parameter.
-- The contract receives persistent ACL permission for later homomorphic computation.
-- Only the submitting player receives direct ACL permission for their action handle.
-- Match participants, round number, and submission timing remain public metadata. Transaction timing and player identity are not hidden by this contract.
-- Do not treat the current lifecycle as production-ready game logic. Later patches will add encrypted action validation, simultaneous resolution, anti-stalling rules, and score handling.
+## Match and winner lifecycle
+
+1. `createMatch()` creates a waiting match and increments the on-chain match ID.
+2. `joinMatch(matchId)` activates the match for a second wallet.
+3. Both players submit encrypted action handles with authenticated input proofs.
+4. `advanceRound(matchId)` is callable after both submissions. The contract resolves the encrypted state and advances the round.
+5. After round five, the contract compares encrypted final totals and makes only the encrypted outcome publicly decryptable.
+6. A client obtains the Zama decryption proof and calls `finalizeWinner`. The contract verifies the proof with `FHE.checkSignatures` before publishing winner code 1 (creator), 2 (opponent), or 3 (draw).
+
+## Privacy and public metadata
+
+Player actions, scores, health, shards, objectives, mission bonuses, round points, damage, loot rolls, and loot rewards remain encrypted and are ACL-scoped to the player who owns them (with contract access where needed for homomorphic computation).
+
+Match IDs, participant addresses, round/status metadata, submission flags, transaction timing, and the finalized winner are public. The public archive and leaderboard must not read private handles.
+
+## Current scope and limitations
+
+This is an experimental Sepolia game, not an audited production contract. It implements the core five-round tactical loop and private scoring, not a full real-time facility map, movement simulation, persistent trap system, or elimination mechanic. Random loot is generated in encrypted form with FHEVM; do not describe the random roll itself as publicly revealed or independently inspectable.
+
+## Deployment
+
+```bash
+npm run deploy:sepolia
+```
+
+The deployment script writes `deployments/sepolia.json`. Configure the frontend's `VITE_VEILRUN_CONTRACT_ADDRESS` with that address. Keep RPC URLs and deployer private keys out of source control.
 
 ## Official references
 

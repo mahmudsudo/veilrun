@@ -1,25 +1,68 @@
 # VEILRUN
 
-VEILRUN is a simultaneous-action confidential tactical game prototype built with React, TypeScript, Solidity and Zama FHEVM.
+**VEILRUN is a two-player confidential tactical game on Sepolia.** Both players choose actions without revealing them to the opponent. Zama FHEVM evaluates the encrypted actions and scores, and the game publishes only the final winner (with a verifiable decryption proof).
 
-## Current boundaries
+- **Frontend:** React 19, TypeScript, Vite, ethers v6, Zama FHE SDK
+- **Contracts:** Solidity 0.8.28, Hardhat, Zama FHEVM
+- **Network:** Ethereum Sepolia (chain ID 11155111)
+- **Deployed contract:** [0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8](https://sepolia.etherscan.io/address/0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8)
+- **Frontend:** deployed on Render (add the current public Render URL to the submission form and this README after verifying the deployment).
 
-- The Solidity coordinator is a two-player FHE match. Actions, score, health, random loot, secret objectives and shard inventory are represented with encrypted values.
-- The browser wallet lobby supports Sepolia wallet connection and public match creation/joining. Encrypted action input submission and user decryption through the Zama Relayer SDK are not yet wired into the browser.
-- The four-operator squad mode is a local rules preview only. It does not settle a four-player game on-chain or use FHE.
+## How a match works
 
-See `packages/contracts/README.md` for contract setup and `submission/` for demo and release preparation notes.
+1. Player 1 connects a Sepolia wallet and creates a match. The contract generates the match ID.
+2. Player 1 shares the match link/ID. Player 2 connects a different wallet and joins.
+3. Each player independently chooses one of six actions. The browser encrypts the action with the Zama SDK and submits the ciphertext handle plus input proof; the action is not sent as plaintext calldata.
+4. Once both players have sealed an action, either player can resolve the round. The contract evaluates the encrypted actions and updates encrypted player state.
+5. The players repeat the process for five rounds.
+6. At the end, the contract compares encrypted totals, including private mission bonuses. Only an encrypted winner code is made publicly decryptable. A Zama decryption proof is checked on-chain before the public winner is finalized.
+7. Each player can separately decrypt their own private stats and round-by-round results. Those values are not exposed to the opponent or the public competition board.
 
+## Confidentiality model
 
-## Sepolia deployment and confidential browser play
+**Private per player:** submitted action, score, health, shard inventory, secret objective, objective completion and bonus, round points, damage, random loot roll, and loot reward.
 
-The on-chain game is a two-player FHEVM match. The four-operator preview is a local sandbox only.
+**Public match metadata:** match ID, creator/opponent addresses, match status, round number, whether each player has submitted, transaction timing, and the finalized winner/draw.
 
-1. Install the frontend dependencies with `npm install` (the browser uses `@zama-fhe/sdk` and `ethers`).
-2. Copy `packages/contracts/.env.example` to `packages/contracts/.env`, set `SEPOLIA_RPC_URL` and a funded Sepolia `PRIVATE_KEY`, then run `cd packages/contracts && npm install && npm test && npm run compile && npm run deploy:sepolia`.
-3. The deployment script writes `packages/contracts/deployments/sepolia.json`. Copy its address into the project-root `.env` as `VITE_VEILRUN_CONTRACT_ADDRESS=0x...`.
-4. From the project root run `npm run dev`, connect a Sepolia wallet, create a match, and share its ID with the second player. The second player joins using that ID.
-5. Each player independently chooses and encrypts an action, then submits it. Once both submissions are recorded, either player can resolve the round. Repeat for five rounds.
-6. Each player can request decryption of their own score, health, shard count, and objective bonus. The other player's private values are not exposed by the UI.
+The completed-match archive and leaderboard read only participant addresses, match status, and the public winner code. They do not decrypt or query private gameplay handles.
 
-The browser encrypts `euint8` actions through the Zama SDK and submits the ciphertext handle plus `inputProof`; plaintext action codes are not sent as transaction calldata. Sepolia deployment and real FHE operations still require a funded wallet, valid RPC access, and confirmation on the live test network. Local Hardhat tests use the mock FHEVM environment and are not proof of live-network behavior.
+VEILRUN is a testnet prototype, not an audited production game. Wallet addresses and transaction metadata remain public. The contract and FHE operations must be tested against the live Sepolia deployment; local mock-FHE tests alone are not evidence of live-network correctness.
+
+## Local development
+
+### Frontend
+
+From the repository root:
+
+```bash
+npm install
+npm run build
+npm test
+npm run dev
+```
+
+Set the deployed contract address in the root `.env`:
+
+```dotenv
+VITE_VEILRUN_CONTRACT_ADDRESS=0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8
+```
+
+### Smart contracts
+
+From `packages/contracts`:
+
+```bash
+npm install
+npm test
+npm run compile
+```
+
+For a new deployment, configure `SEPOLIA_RPC_URL` and a funded Sepolia `PRIVATE_KEY` in `packages/contracts/.env`, then run `npm run deploy:sepolia`. Update the frontend environment variable and Render configuration if the contract address changes.
+
+## Deployment
+
+Render builds the frontend with `npm install && npm run build` and publishes `dist`. The Render configuration sets COOP/COEP headers required for browser isolation and the Zama WASM worker. Verify these headers and complete a full two-wallet, five-round match after each production deployment.
+
+## Submission materials
+
+See [submission/README.md](submission/README.md), [the three-minute demo script](submission/demo-script.md), [the X thread draft](submission/x-thread.md), and [the final checklist](submission/final-checklist.md).
