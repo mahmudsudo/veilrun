@@ -55,10 +55,23 @@ function decryptedValue(values: Record<string, bigint>, handle: string): bigint 
   if (values[handle] !== undefined) return values[handle];
   return Object.entries(values).find(([key]) => key.toLowerCase() === handle.toLowerCase())?.[1];
 }
-function winnerCodeFrom(value: bigint | boolean | string | undefined): number {
+function winnerCodeFrom(value: bigint | boolean | number | string | undefined): number {
   if (typeof value === 'boolean' || value === undefined) return 0;
-  try { const parsed = typeof value === 'bigint' ? value : BigInt(value.trim()); return parsed >= 1n && parsed <= 3n ? Number(parsed) : 0; }
-  catch { return 0; }
+  try {
+    let parsed: bigint;
+    if (typeof value === 'bigint') parsed = value;
+    else if (typeof value === 'number') {
+      if (!Number.isSafeInteger(value)) return 0;
+      parsed = BigInt(value);
+    } else {
+      const normalized = value.trim();
+      if (!normalized) return 0;
+      parsed = BigInt(normalized);
+    }
+    return parsed >= 1n && parsed <= 3n ? Number(parsed) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function initialMatchId() {
