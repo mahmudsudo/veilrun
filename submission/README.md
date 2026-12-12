@@ -1,5 +1,10 @@
 # VEILRUN — Zama Season 5 submission brief
 
+## Official application
+
+- Application form: https://forms.zama.org/zama-developer-program-mainnet-season-5-confidential-gaming
+- Published deadline: December 14, 2026, 23:59 AOE (December 15, 2026, 12:59 WAT / Nigeria time).
+
 ## Project
 
 VEILRUN is a two-player simultaneous-action tactical game on Ethereum Sepolia. It uses Zama FHEVM to keep each player's moves and game state encrypted while the match is played. The contract evaluates the encrypted state and publishes only the final winner after a Zama decryption proof is verified on-chain.
