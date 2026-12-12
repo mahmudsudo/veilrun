@@ -1,7 +1,7 @@
 {
   "network": "sepolia",
   "chainId": 11155111,
-  "address": "0x9b3673260606376f62982313B4538D650DFCE768",
+  "address": "0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8",
   "deployer": "0x79208307B41d80fC2B26d2EA2b5B3D82DE210462",
-  "transactionHash": "0x09fb182e1f67427650323382134bacf7bfb8509006867d981006544461fcbaf3"
+  "transactionHash": "0x875af968492642cda22faa765591387c13ed9e530a0515cb51c0d8de54f0f06c"
 }
