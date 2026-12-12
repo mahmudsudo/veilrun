@@ -378,6 +378,13 @@ describe("VeilrunGame — confidential match foundation", function () {
     const clearWinner = Number(publicResult.clearValues[handle]);
     expect(clearWinner).to.equal(expectedWinner);
 
+    const forgedWinner = clearWinner === 1 ? 2 : 1;
+    await expect(game.connect(bob).finalizeWinner(
+      matchId,
+      forgedWinner,
+      publicResult.decryptionProof,
+    )).to.be.reverted;
+
     await (await game.connect(bob).finalizeWinner(
       matchId,
       clearWinner,
@@ -387,7 +394,7 @@ describe("VeilrunGame — confidential match foundation", function () {
     expect(await game.winner(matchId)).to.equal(expectedWinner);
     await expect(game.connect(alice).finalizeWinner(
       matchId,
-      clearWinner === 1 ? 2 : 1,
+      clearWinner,
       publicResult.decryptionProof,
     )).to.be.reverted;
   });
