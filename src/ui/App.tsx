@@ -38,21 +38,21 @@ export default function App() {
     <main className="shell">
       <header className="topbar">
         <a className="brand" href="#top"><span className="brand-mark"><Eye size={19}/></span><span>VEIL<span className="brand-accent">RUN</span></span></a>
-        <div className="network-pill"><span className="pulse"/> LOCAL SOLO SANDBOX <span className="divider-dot">·</span> NOT THE ON-CHAIN MATCH</div>
+        <div className="network-pill"><span className="pulse"/> SEPOLIA MULTIPLAYER <span className="divider-dot">·</span> LOCAL PRACTICE MODE</div>
         <button className="icon-button" onClick={reset} aria-label="Restart match" title="Restart match"><RotateCcw size={17}/></button>
       </header>
 
       <section className="hero" id="top">
         <div className="eyebrow"><span/> CONFIDENTIAL TACTICAL OPERATIONS</div>
         <h1>THE HEIST<br/><em>NOBODY CAN SEE.</em></h1>
-        <p className="hero-copy">Two operators. One secure facility. Every move is a secret — until the round resolves. This board is a local solo simulation; use the Sepolia lobby below for real two-wallet matches.</p>
-        <div className="hero-meta"><span><LockKeyhole size={14}/> PRIVATE BY DESIGN</span><span><Crosshair size={14}/> SIMULTANEOUS STRATEGY</span><span><Activity size={14}/> ROUND {Math.min(state.round, state.maxRounds)} / {state.maxRounds}</span></div>
+        <p className="hero-copy">Plan a five-round heist with encrypted actions. Connect your wallet in the multiplayer command center below to play a live match. The separate practice simulator farther down is local-only.</p>
+        <div className="hero-meta"><span><LockKeyhole size={14}/> PRIVATE BY DESIGN</span><span><Crosshair size={14}/> SIMULTANEOUS STRATEGY</span><span><Activity size={14}/> FIVE-ROUND MATCH</span></div>
       </section>
 
       <WalletPanel />
       <section className="game-layout">
         <div className="main-column">
-          <div className="section-heading"><div><span className="kicker">LOCAL SANDBOX · SIMULATED OPPONENT</span><h2>Facility overview</h2></div><span className="status-tag">{state.status === 'finished' ? 'MATCH COMPLETE' : 'OPERATION ACTIVE'}</span></div>
+          <div className="section-heading"><div><span className="kicker">PRACTICE SIMULATOR · LOCAL ONLY</span><h2>Facility overview</h2></div><span className="status-tag">{state.status === 'finished' ? 'MATCH COMPLETE' : 'OPERATION ACTIVE'}</span></div>
           <div className="facility">
             <div className="facility-top"><span>BLACKSITE / SECTOR MAP</span><span>SECURITY LEVEL <b>04</b></span></div>
             <div className="map-grid">

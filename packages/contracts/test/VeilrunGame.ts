@@ -357,4 +357,47 @@ describe("VeilrunGame — confidential match foundation", function () {
   });
 
 
+  it("publishes only the verified winner while keeping both final totals private", async function () {
+    const [alice, bob] = await hre.ethers.getSigners();
+    const matchId = Number(await game.nextMatchId());
+    await (await game.connect(alice).createMatch()).wait();
+    await (await game.connect(bob).joinMatch(matchId)).wait();
+
+    for (let round = 0; round < 5; round++) {
+      await submitEncryptedAction(matchId, alice, round % 2 === 0 ? 1 : 4);
+      await submitEncryptedAction(matchId, bob, round % 2 === 0 ? 4 : 2);
+      await (await game.connect(alice).advanceRound(matchId)).wait();
+    }
+
+    const creatorTotal = await decryptTotalScore(matchId, alice);
+    const opponentTotal = await decryptTotalScore(matchId, bob);
+    const expectedWinner = creatorTotal > opponentTotal ? 1 : opponentTotal > creatorTotal ? 2 : 3;
+
+    const handle = String(await game.getWinnerHandle(matchId));
+    const publicResult = await hre.fhevm.publicDecrypt([handle]);
+    const clearWinner = Number(publicResult.clearValues[handle]);
+    expect(clearWinner).to.equal(expectedWinner);
+
+    const forgedWinner = clearWinner === 1 ? 2 : 1;
+    await expect(game.connect(bob).finalizeWinner(
+      matchId,
+      forgedWinner,
+      publicResult.decryptionProof,
+    )).to.be.reverted;
+
+    await (await game.connect(bob).finalizeWinner(
+      matchId,
+      clearWinner,
+      publicResult.decryptionProof,
+    )).wait();
+
+    expect(await game.winner(matchId)).to.equal(expectedWinner);
+    await expect(game.connect(alice).finalizeWinner(
+      matchId,
+      clearWinner,
+      publicResult.decryptionProof,
+    )).to.be.reverted;
+  });
+
+
 });

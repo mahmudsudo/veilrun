@@ -8,6 +8,11 @@ export type ZamaBrowserClient = {
   }, options?: { timeout?: number; signal?: AbortSignal }): Promise<{ encryptedValues: string[]; inputProof: string }>;
   decryption: {
     decryptValues(values: Array<{ encryptedValue: string; contractAddress: string }>): Promise<Record<string, bigint>>;
+    decryptPublicValues(handles: string[]): Promise<{
+      clearValues: Record<string, bigint | boolean | string>;
+      abiEncodedClearValues: string;
+      decryptionProof: string;
+    }>;
   };
 };
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BrowserProvider, Contract } from 'ethers';
+import { Activity, Copy, LockKeyhole, RefreshCw, ShieldCheck, Swords, Trophy, Wallet, Zap } from 'lucide-react';
 import { getZamaClient } from '../chain/zama';
 import type { Eip1193Provider } from '../chain/walletTypes';
 
@@ -12,6 +13,7 @@ const ABI = [
   'event RoundAdvanced(uint256 indexed matchId, uint8 newRound)',
   'event RoundResolved(uint256 indexed matchId, uint8 indexed round)',
   'event MatchResolved(uint256 indexed matchId)',
+  'event WinnerRevealed(uint256 indexed matchId, uint8 indexed winner)',
   'function createMatch() returns (uint256)',
   'function joinMatch(uint256 matchId)',
   'function submitAction(uint256 matchId, bytes32 encryptedAction, bytes inputProof)',
@@ -22,6 +24,9 @@ const ABI = [
   'function getMyHealth(uint256 matchId) view returns (bytes32)',
   'function getMyShardCount(uint256 matchId) view returns (bytes32)',
   'function getMyObjectiveBonus(uint256 matchId) view returns (bytes32)',
+  'function getWinnerHandle(uint256 matchId) view returns (bytes32)',
+  'function winner(uint256 matchId) view returns (uint8)',
+  'function finalizeWinner(uint256 matchId, uint8 clearWinner, bytes decryptionProof)',
 ] as const;
 
 const ACTIONS = [
@@ -80,6 +85,8 @@ export default function WalletPanel() {
   const [shareUrl, setShareUrl] = useState('');
   const [lastSynced, setLastSynced] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [publicWinner, setPublicWinner] = useState(0);
+  const [encryptionReady, setEncryptionReady] = useState(false);
   const syncInFlight = useRef(false);
 
   useEffect(() => {
@@ -121,9 +128,10 @@ export default function WalletPanel() {
       syncInFlight.current = true;
       setIsSyncing(true);
       try {
-        const [chain, info] = await Promise.all([provider.getNetwork(), readContract.getMatchInfo(id)]);
+        const [chain, info, winnerCode] = await Promise.all([provider.getNetwork(), readContract.getMatchInfo(id), readContract.winner(id)]);
         if (!active || chain.chainId !== SEPOLIA_CHAIN_ID) return;
         const next = readMatch(info);
+        setPublicWinner(Number(winnerCode));
         setMatchInfo((previous) => {
           // Avoid needless renders while preserving a newly selected match.
           if (previous && previous.creator === next.creator && previous.opponent === next.opponent &&
@@ -139,12 +147,17 @@ export default function WalletPanel() {
         if (active) setIsSyncing(false);
       }
     };
-    const onChainEvent = () => { void sync(); };
-    const eventNames = ['PlayerJoined', 'ActionSubmitted', 'RoundAdvanced', 'RoundResolved', 'MatchResolved'];
+    const onChainEvent = (eventName: string) => {
+      void sync();
+      if (eventName === 'RoundResolved') setStatus('Round resolved on-chain. Both players are being synchronized; the next round is ready when the match state updates.');
+      if (eventName === 'MatchResolved') setStatus('Final round confirmed. The encrypted totals are being compared; only the winner will be made public.');
+      if (eventName === 'WinnerRevealed') setStatus('Winner verified on-chain. Both players can now see the match outcome; individual scores remain private.');
+    };
+    const eventNames = ['PlayerJoined', 'ActionSubmitted', 'RoundAdvanced', 'RoundResolved', 'MatchResolved', 'WinnerRevealed'];
     for (const eventName of eventNames) {
       try {
         const filter = (readContract.filters as any)[eventName](id);
-        void readContract.on(filter, onChainEvent);
+        void readContract.on(filter, () => onChainEvent(eventName));
       } catch { /* Polling remains available if an RPC does not support subscriptions. */ }
     }
     void sync();
@@ -217,8 +230,9 @@ export default function WalletPanel() {
   async function refreshMatch(id = matchId) {
     if (!/^\d+$/.test(id) || BigInt(id) < 1n) throw new Error('Enter a valid positive match ID.');
     const contract = await getContract();
-    const info = await contract.getMatchInfo(BigInt(id));
+    const [info, winnerCode] = await Promise.all([contract.getMatchInfo(BigInt(id)), contract.winner(BigInt(id))]);
     setMatchInfo(readMatch(info));
+    setPublicWinner(Number(winnerCode));
     setMatchId(id);
     updateMatchUrl(id);
     return readMatch(info);
@@ -253,7 +267,7 @@ export default function WalletPanel() {
       await ensureSepolia();
       setAccount(accounts[0]);
       await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus(`Connected ${shortAddress(accounts[0])} on Sepolia. Zama encryption client initialized.`);
+      setStatus(`Connected ${shortAddress(accounts[0])} on Sepolia. Zama client is ready; the FHE worker will initialize on your first action and be reused for later rounds.`);
       if (matchId) {
         try { await refreshMatch(matchId); } catch (error) { setMatchInfo(undefined); setStatus(`Wallet connected. ${errorMessage(error)}`); }
       }
@@ -343,9 +357,16 @@ export default function WalletPanel() {
       if (!receipt || receipt.status !== 1) throw new Error("Resolve round transaction failed.");
       const updated = readMatch(await contract.getMatchInfo(BigInt(matchId)));
       setMatchInfo(updated);
-      setStatus(updated.status === 3n
-        ? "Match #" + matchId + " is resolved after round 5. Decrypt your private stats to view your own final score; scores are not publicly revealed."
-        : "Round resolved. Match #" + matchId + " advanced to round " + updated.currentRound + ". Both players can submit their next encrypted action.");
+      if (updated.status === 3n) {
+        setStatus("Final round confirmed. Comparing encrypted total scores and preparing a verifiable public winner…");
+        try {
+          await publishWinner();
+        } catch (error) {
+          setStatus("Match resolved. Winner publication is pending: " + errorMessage(error) + " Either player can retry with PUBLISH RESULT.");
+        }
+      } else {
+        setStatus("Round resolved on-chain. Match #" + matchId + " advanced to round " + updated.currentRound + ". Both players can submit their next encrypted action.");
+      }
     } catch (error) { setStatus("Resolve round failed: " + errorMessage(error)); }
     finally { setBusy(false); }
   }
@@ -363,9 +384,10 @@ export default function WalletPanel() {
       const isOpponent = info.opponent.toLowerCase() === account.toLowerCase();
       if (!isCreator && !isOpponent) throw new Error("The connected wallet is not a player in this match.");
       if ((isCreator && info.creatorSubmitted) || (isOpponent && info.opponentSubmitted)) throw new Error("You have already submitted an action for this round. Wait for the other player and round resolution.");
-      setStatus('Preparing the Zama encryption client…');
       const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
-      setStatus('Preparing the FHE runtime and public encryption key. First-time setup can take several minutes; keep this tab open. No action plaintext is sent to the chain…');
+      setStatus(encryptionReady
+        ? 'Encrypting this round with your existing Zama FHE session…'
+        : 'First action: starting the Zama FHE worker and loading its public encryption key. This setup is reused for later rounds; keep this tab open…');
       // Zama's per-request timeout does not cover its one-time initialization
       // (chain metadata, ~50 MB public key download, and WASM startup). Do not
       // race that initialization with an application-level timeout: doing so
@@ -383,6 +405,7 @@ export default function WalletPanel() {
         window.clearTimeout(slowNoticeTimer);
       }
       if (!encrypted?.encryptedValues?.[0] || !encrypted.inputProof) throw new Error('The encryption service returned an incomplete ciphertext/proof. No transaction was sent.');
+      setEncryptionReady(true);
       setStatus('Encryption complete. Waiting for wallet approval to submit the encrypted action…');
       const tx = await contract.submitAction(BigInt(matchId), encrypted.encryptedValues[0], encrypted.inputProof);
       setStatus(`Encrypted action submitted (${tx.hash}). Waiting for Sepolia confirmation…`);
@@ -392,6 +415,33 @@ export default function WalletPanel() {
       await refreshMatch(matchId);
     } catch (error) { setStatus(`Submit action failed: ${errorMessage(error)}`); }
     finally { setBusy(false); }
+  }
+
+  async function publishWinner() {
+    if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
+    const contract = await getContract();
+    const id = BigInt(matchId);
+    const alreadyPublished = Number(await contract.winner(id));
+    if (alreadyPublished !== 0) {
+      setPublicWinner(alreadyPublished);
+      setStatus('Winner already verified on-chain. Individual scores remain private.');
+      return;
+    }
+    setStatus('Requesting Zama public decryption of the encrypted winner bit…');
+    const sdk = await getZamaClient(window.ethereum as Eip1193Provider);
+    const handle = String(await contract.getWinnerHandle(id));
+    const result = await sdk.decryption.decryptPublicValues([handle]);
+    const clear = result.clearValues[handle] ?? result.clearValues[handle.toLowerCase()];
+    if (typeof clear !== 'bigint' || clear < 1n || clear > 3n) {
+      throw new Error('Zama returned an invalid winner result. No result was published.');
+    }
+    const code = Number(clear);
+    setStatus('Zama proof received. Waiting for wallet approval to verify and publish the winner…');
+    const tx = await contract.finalizeWinner(id, code, result.decryptionProof);
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) throw new Error('Winner verification transaction failed.');
+    setPublicWinner(code);
+    setStatus('Winner cryptographically verified and published on-chain. The players’ exact scores remain private.');
   }
 
   async function decryptPrivateState() {
@@ -427,43 +477,111 @@ export default function WalletPanel() {
     }
   }
 
-  const statusLabel = !matchInfo ? 'Not loaded' : matchInfo.status === 1n ? 'Waiting for opponent' : matchInfo.status === 2n ? 'Active' : matchInfo.status === 3n ? 'Resolved' : 'Unknown';
+  const statusLabel = !matchInfo ? 'Awaiting match' : matchInfo.status === 1n ? 'Waiting for rival' : matchInfo.status === 2n ? 'In progress' : matchInfo.status === 3n ? 'Match complete' : 'Unknown';
+  const bothSubmitted = Boolean(matchInfo?.creatorSubmitted && matchInfo?.opponentSubmitted);
+  const isPlayer = Boolean(account && matchInfo && (account.toLowerCase() === matchInfo.creator.toLowerCase() || account.toLowerCase() === matchInfo.opponent.toLowerCase()));
+  const roleLabel = account && matchInfo ? account.toLowerCase() === matchInfo.creator.toLowerCase() ? 'CREATOR' : account.toLowerCase() === matchInfo.opponent.toLowerCase() ? 'CHALLENGER' : 'SPECTATOR' : 'WALLET NOT CONNECTED';
+  const winnerLabel = publicWinner === 1 ? 'CREATOR WINS' : publicWinner === 2 ? 'CHALLENGER WINS' : publicWinner === 3 ? 'DRAW — EVEN MATCH' : '';
+  const actionDetails: Record<string, string> = {
+    '0': 'Move quietly through the facility.',
+    '1': 'Attempt to steal a data shard.',
+    '2': 'Punish a rival who chooses to steal.',
+    '3': 'Gather intelligence for your mission.',
+    '4': 'Avoid incoming sabotage damage.',
+    '5': 'Convert a secured shard into points.',
+  };
 
   return (
-    <section className="wallet-panel">
-      <div className="wallet-panel-heading">
-        <div><span className="kicker">ON-CHAIN LOBBY</span><h2>Sepolia confidential match</h2></div>
-        <span className={`wallet-network ${network === 'Sepolia' ? 'wallet-network-live' : ''}`}>{network}</span>
+    <section className="wallet-panel command-panel">
+      <div className="command-header">
+        <div className="command-brand">
+          <span className="command-emblem"><ShieldCheck size={22}/></span>
+          <div><span className="kicker">VEILRUN // SECURE OPERATIONS</span><h2>Multiplayer command center</h2><p>Two operators. Five rounds. One public winner. Every move stays encrypted.</p></div>
+        </div>
+        <div className="command-header-actions">
+          <span className={`command-network ${network === 'Sepolia' ? 'is-online' : ''}`}><i/>{network}</span>
+          <button className="command-connect" onClick={connectWallet} disabled={busy}><Wallet size={15}/>{busy ? 'CONNECTING…' : account ? shortAddress(account) : 'CONNECT WALLET'}</button>
+        </div>
       </div>
-      <div className="wallet-controls">
-        <button className="wallet-connect" onClick={connectWallet} disabled={busy}>{busy ? 'PLEASE WAIT…' : account ? shortAddress(account) : 'CONNECT WALLET'}</button>
-        <label className="wallet-match-input">MATCH ID<input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setShareUrl(''); }} placeholder="Enter or select ID" inputMode="numeric" /></label>
-        <button className="wallet-action" onClick={createMatch} disabled={busy || !account}>CREATE MATCH</button>
-        <button className="wallet-action secondary" onClick={() => joinMatch()} disabled={busy || !account || !matchId}>JOIN MATCH</button>
-        <button className="wallet-action secondary" onClick={() => refreshMatch().then(() => setStatus(`Match #${matchId} refreshed from Sepolia.`)).catch((error) => setStatus(errorMessage(error)))} disabled={busy || !account || !matchId}>REFRESH MATCH</button>
-        <button className="wallet-action secondary" onClick={() => refreshLobby().catch((error) => setStatus(`Lobby refresh failed: ${errorMessage(error)}`))} disabled={busy || !account}>REFRESH LOBBY</button>
+
+      <div className="command-toolbar">
+        <label className="command-field"><span>MATCH ID</span><input value={matchId} onChange={(event) => { setMatchId(event.target.value.replace(/[^0-9]/g, '')); setMatchInfo(undefined); setPublicWinner(0); setShareUrl(''); }} placeholder="Enter match ID" inputMode="numeric"/></label>
+        <button className="command-button primary" onClick={createMatch} disabled={busy || !account}><Swords size={15}/> CREATE MATCH</button>
+        <button className="command-button" onClick={() => joinMatch()} disabled={busy || !account || !matchId}>JOIN MATCH</button>
+        <button className="command-button" onClick={() => refreshMatch().then(() => setStatus(`Match #${matchId} refreshed from Sepolia.`)).catch((error) => setStatus(errorMessage(error)))} disabled={busy || !account || !matchId}><RefreshCw size={14}/> SYNC</button>
+        <button className="command-button" onClick={() => refreshLobby().catch((error) => setStatus(`Lobby refresh failed: ${errorMessage(error)}`))} disabled={busy || !account}>FIND OPEN MATCHES</button>
       </div>
-      {shareUrl && <div className="wallet-match-info"><span>Invitation: {shareUrl}</span><button className="wallet-action secondary" onClick={copyShareLink} disabled={busy}>COPY MATCH LINK</button></div>}
-      <div className="wallet-lobby">
-        <div className="wallet-match-info"><b>OPEN MATCHES</b><span>Latest 50 match IDs</span></div>
-        {openMatches.length ? openMatches.map((item) => (
-          <div className="wallet-match-info" key={item.id}>
-            <span>Match #{item.id}</span><span>Creator {shortAddress(item.creator)}</span>
-            <button className="wallet-action secondary" onClick={() => { setMatchId(item.id); updateMatchUrl(item.id); }} disabled={busy}>SELECT</button>
-            <button className="wallet-action" onClick={() => joinMatch(item.id)} disabled={busy || !account || item.creator.toLowerCase() === account.toLowerCase()}>JOIN</button>
+
+      {shareUrl && <div className="command-invite"><div><span>INVITATION LINK</span><strong>{shareUrl}</strong></div><button className="command-button" onClick={copyShareLink} disabled={busy}><Copy size={14}/> COPY LINK</button></div>}
+
+      {openMatches.length > 0 && <div className="command-lobby">
+        <div className="command-section-label"><span>OPEN OPERATIONS</span><small>{openMatches.length} MATCHES AVAILABLE</small></div>
+        <div className="command-lobby-grid">{openMatches.map((item) => <div className="command-lobby-card" key={item.id}>
+          <div><small>OPERATION #{item.id}</small><strong>{shortAddress(item.creator)}</strong></div>
+          <button className="command-button primary" onClick={() => joinMatch(item.id)} disabled={busy || !account || item.creator.toLowerCase() === account.toLowerCase()}>JOIN <span>↗</span></button>
+          <button className="command-button" onClick={() => { setMatchId(item.id); updateMatchUrl(item.id); }} disabled={busy}>VIEW</button>
+        </div>)}</div>
+      </div>}
+
+      <div className="command-matchboard">
+        <div className="command-board-head">
+          <div><span className="kicker">LIVE MATCH // SEPOLIA</span><h3>{matchInfo ? `OPERATION #${matchId.padStart(3, '0')}` : 'NO ACTIVE OPERATION'}</h3></div>
+          <span className={`command-status-pill ${matchInfo?.status === 3n ? 'is-complete' : matchInfo?.status === 2n ? 'is-live' : ''}`}><i/>{statusLabel}</span>
+        </div>
+        <div className="command-rounds" aria-label="Match progress">
+          {Array.from({ length: 5 }, (_, index) => {
+            const round = index + 1;
+            const resolved = Boolean(matchInfo && (matchInfo.status === 3n || matchInfo.currentRound > BigInt(round)));
+            const current = Boolean(matchInfo && matchInfo.status === 2n && matchInfo.currentRound === BigInt(round));
+            return <div key={round} className={`command-round ${resolved ? 'is-resolved' : ''} ${current ? 'is-current' : ''}`}><span>{String(round).padStart(2, '0')}</span><small>ROUND</small></div>;
+          })}
+        </div>
+        <div className="command-players">
+          <div className={`command-player ${roleLabel === 'CREATOR' ? 'is-you' : ''}`}>
+            <div className="command-player-avatar creator-avatar">G</div>
+            <div className="command-player-copy"><small>PLAYER 01 // CREATOR</small><strong>{matchInfo ? shortAddress(matchInfo.creator) : 'Awaiting creator'}</strong><span>{matchInfo?.creatorSubmitted ? 'ACTION SEALED' : matchInfo?.status === 2n ? 'AWAITING ACTION' : 'NOT IN MATCH'}</span></div>
+            <div className={`command-player-state ${matchInfo?.creatorSubmitted ? 'is-ready' : ''}`}>{matchInfo?.creatorSubmitted ? <ShieldCheck size={18}/> : <Activity size={18}/>}</div>
           </div>
-        )) : <p className="wallet-note">No open matches loaded yet. Connect your wallet and select REFRESH LOBBY.</p>}
+          <div className="command-versus">VS</div>
+          <div className={`command-player ${roleLabel === 'CHALLENGER' ? 'is-you' : ''}`}>
+            <div className="command-player-avatar rival-avatar">C</div>
+            <div className="command-player-copy"><small>PLAYER 02 // CHALLENGER</small><strong>{matchInfo?.opponent && matchInfo.opponent !== '0x0000000000000000000000000000000000000000' ? shortAddress(matchInfo.opponent) : 'Waiting for opponent'}</strong><span>{matchInfo?.opponentSubmitted ? 'ACTION SEALED' : matchInfo?.status === 2n ? 'AWAITING ACTION' : 'NOT IN MATCH'}</span></div>
+            <div className={`command-player-state ${matchInfo?.opponentSubmitted ? 'is-ready' : ''}`}>{matchInfo?.opponentSubmitted ? <ShieldCheck size={18}/> : <Activity size={18}/>}</div>
+          </div>
+        </div>
+        <div className="command-board-foot"><span><i/> {isSyncing ? 'SYNCING BLOCKCHAIN STATE' : lastSynced ? `LAST SYNC ${lastSynced}` : 'WAITING FOR MATCH DATA'}</span><span>YOU ARE: {roleLabel}</span></div>
       </div>
-      <div className="wallet-controls wallet-controls-game">
-        <label className="wallet-match-input">SECRET ACTION<select value={action} onChange={(event) => setAction(event.target.value)}>{ACTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <button className="wallet-action" onClick={submitEncryptedAction} disabled={busy || !account || !matchId}>ENCRYPT & SUBMIT</button>
-        <button className="wallet-action secondary" onClick={advanceRound} disabled={busy || !account || !matchId || !matchInfo || matchInfo.status !== 2n || !matchInfo.creatorSubmitted || !matchInfo.opponentSubmitted}>RESOLVE ROUND</button>
-        <button className="wallet-action secondary" onClick={decryptPrivateState} disabled={busy || !account || !matchId}>DECRYPT MY STATS</button>
+
+      {matchInfo?.status === 3n && publicWinner > 0 && <div className="command-winner">
+        <div className="command-winner-icon"><Trophy size={26}/></div>
+        <div><span>OFFICIAL RESULT // VERIFIED ON-CHAIN</span><h3>{winnerLabel}</h3><p>Final totals were compared under FHE. Individual scores and private stats were not revealed.</p></div>
+        <span className="command-verified"><ShieldCheck size={15}/> VERIFIED</span>
+      </div>}
+      {matchInfo?.status === 3n && publicWinner === 0 && <div className="command-pending-result"><span><Zap size={17}/> FINAL ROUND COMPLETE</span><p>The encrypted scores are ready. Either player can publish the winner using Zama's cryptographic decryption proof.</p><button className="command-button primary" onClick={() => { setBusy(true); publishWinner().catch((error) => setStatus(`Winner publication failed: ${errorMessage(error)}`)).finally(() => setBusy(false)); }} disabled={busy || !account || !isPlayer}>PUBLISH VERIFIED RESULT</button></div>}
+
+      <div className="command-play-grid">
+        <div className="command-action-zone">
+          <div className="command-section-label"><span>01 // SELECT YOUR MOVE</span><small>ONLY YOU CAN SEE YOUR SELECTION</small></div>
+          <div className="command-action-grid">
+            {ACTIONS.map(([value, label], index) => <button key={value} className={`command-action-card ${action === value ? 'is-selected' : ''}`} onClick={() => setAction(value)} disabled={busy || !isPlayer || matchInfo?.status !== 2n || (roleLabel === 'CREATOR' ? matchInfo?.creatorSubmitted : matchInfo?.opponentSubmitted)}>
+              <span className="command-action-index">0{index + 1}</span><strong>{label}</strong><small>{actionDetails[value]}</small><span className="command-action-check">{action === value ? '✓' : '+'}</span>
+            </button>)}
+          </div>
+          <div className="command-action-controls">
+            <button className="command-button primary command-submit" onClick={submitEncryptedAction} disabled={busy || !account || !isPlayer || !matchInfo || matchInfo.status !== 2n || (roleLabel === 'CREATOR' ? matchInfo.creatorSubmitted : matchInfo.opponentSubmitted)}><LockKeyhole size={16}/>{busy ? 'PROCESSING…' : 'ENCRYPT & SEAL ACTION'}<span>→</span></button>
+            <button className="command-button command-resolve" onClick={advanceRound} disabled={busy || !account || !isPlayer || !matchInfo || matchInfo.status !== 2n || !bothSubmitted}><Zap size={15}/> RESOLVE ROUND</button>
+          </div>
+          <p className="command-privacy-note"><LockKeyhole size={13}/> Your move is encrypted in your browser. Neither your opponent nor the contract can read it.</p>
+        </div>
+        <aside className="command-side-actions">
+          <div className="command-section-label"><span>02 // PRIVATE INTEL</span><small>WALLET-ONLY DECRYPTION</small></div>
+          <div className="command-private-card"><div className="command-private-icon"><LockKeyhole size={20}/></div><strong>Your stats stay yours.</strong><p>Decrypt your score, health, shards and mission bonus. These values are never shown to your opponent.</p><button className="command-button" onClick={decryptPrivateState} disabled={busy || !account || !isPlayer || !matchInfo || matchInfo.status !== 3n}>DECRYPT MY STATS</button>{privateResult && <div className="command-private-result">{privateResult}</div>}</div>
+          <div className="command-rules"><span>WIN CONDITION</span><p>Highest final total wins, including the secret mission bonus. Equal totals produce a draw.</p><small>PUBLIC: WINNER ONLY · PRIVATE: ALL SCORES & STATS</small></div>
+        </aside>
       </div>
-      {matchInfo && <div className="wallet-match-info"><b>{statusLabel}</b><span>Match #{matchId}</span><span>{isSyncing ? 'Syncing…' : lastSynced ? `Updated ${lastSynced}` : 'Live sync starting…'}</span><span>Creator: {shortAddress(matchInfo.creator)}</span><span>Opponent: {shortAddress(matchInfo.opponent)}</span><span>Round {matchInfo.currentRound.toString()} / 5</span><span>Creator submitted: {matchInfo.creatorSubmitted ? 'yes' : 'no'}</span><span>Opponent submitted: {matchInfo.opponentSubmitted ? 'yes' : 'no'}</span><span>{matchInfo.status === 3n ? 'Final scores remain private to each player.' : matchInfo.status === 2n && matchInfo.creatorSubmitted && matchInfo.opponentSubmitted ? 'Both actions submitted — resolve this round.' : matchInfo.status === 2n ? 'Waiting for both encrypted actions.' : 'Waiting for second player to join.'}</span></div>}
-      <p className="wallet-status" role="status" aria-live="polite">{status}</p>
-      <p className="wallet-status" role="status">{privateResult}</p>
-      <p className="wallet-note">On-chain matches are two-player. Match IDs are generated by the contract. Create a match, copy its invitation link, and share it; the second player can also find open matches in the lobby. Actions are encrypted in the browser and submitted with their proof. The four-operator sandbox remains local-only.</p>
+
+      <div className={`command-activity ${busy ? 'is-busy' : ''}`} role="status" aria-live="polite"><span className="command-activity-icon">{busy ? <RefreshCw size={16}/> : <Activity size={16}/>}</span><div><small>OPERATIONS FEED</small><p>{status}</p></div></div>
+      <div className="command-footer-note"><span>FHE ENCRYPTION ACTIVE</span><span> · </span><span>SEPOLIA TESTNET</span><span> · </span><span>MATCH IDS GENERATED ON-CHAIN</span></div>
     </section>
   );
 }
