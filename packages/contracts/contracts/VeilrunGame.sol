@@ -49,6 +49,8 @@ contract VeilrunGame is ZamaEthereumConfig {
     mapping(uint256 => mapping(address => euint16)) private _objectiveBonus;
     mapping(uint256 => mapping(address => ebool)) private _objectiveCompleted;
     mapping(uint256 => mapping(address => euint8)) private _shards;
+    mapping(uint256 => euint8) private _winnerResult;
+    mapping(uint256 => uint8) public winner; // 0 pending, 1 creator, 2 opponent, 3 draw
 
     event MatchCreated(uint256 indexed matchId, address indexed creator);
     event PlayerJoined(uint256 indexed matchId, address indexed opponent);
@@ -56,6 +58,7 @@ contract VeilrunGame is ZamaEthereumConfig {
     event RoundAdvanced(uint256 indexed matchId, uint8 newRound);
     event RoundResolved(uint256 indexed matchId, uint8 indexed round);
     event MatchResolved(uint256 indexed matchId);
+    event WinnerRevealed(uint256 indexed matchId, uint8 indexed winner);
 
     error MatchNotFound();
     error InvalidMatchStatus();
@@ -148,6 +151,15 @@ contract VeilrunGame is ZamaEthereumConfig {
 
         if (game.currentRound == MAX_ROUNDS) {
             game.status = MatchStatus.Resolved;
+            // Compare encrypted final totals, including each private mission bonus.
+            // Only the outcome is made publicly decryptable; neither score is revealed.
+            ebool creatorLeads = FHE.gt(_totalScores[matchId][game.creator], _totalScores[matchId][game.opponent]);
+            ebool opponentLeads = FHE.gt(_totalScores[matchId][game.opponent], _totalScores[matchId][game.creator]);
+            euint8 outcome = FHE.select(creatorLeads, FHE.asEuint8(1),
+                FHE.select(opponentLeads, FHE.asEuint8(2), FHE.asEuint8(3)));
+            _winnerResult[matchId] = outcome;
+            FHE.allowThis(outcome);
+            FHE.makePubliclyDecryptable(outcome);
             emit MatchResolved(matchId);
             return;
         }
@@ -159,6 +171,25 @@ contract VeilrunGame is ZamaEthereumConfig {
     }
 
 
+    /// @notice Return the publicly-decryptable encrypted winner code after the final round.
+    /// @dev 1 = creator, 2 = opponent, 3 = draw. Individual scores remain private.
+    function getWinnerHandle(uint256 matchId) external view returns (euint8) {
+        if (_matches[matchId].status != MatchStatus.Resolved) revert InvalidMatchStatus();
+        return _winnerResult[matchId];
+    }
+
+    /// @notice Publish the winner after verifying Zama's KMS decryption proof.
+    /// @dev Anyone may relay the result; authenticity comes from FHE.checkSignatures.
+    function finalizeWinner(uint256 matchId, uint8 clearWinner, bytes calldata decryptionProof) external {
+        if (_matches[matchId].status != MatchStatus.Resolved) revert InvalidMatchStatus();
+        if (winner[matchId] != 0) revert InvalidMatchStatus();
+        if (clearWinner < 1 || clearWinner > 3) revert InvalidMatchStatus();
+        bytes32[] memory handles = new bytes32[](1);
+        handles[0] = FHE.toBytes32(_winnerResult[matchId]);
+        FHE.checkSignatures(handles, abi.encode(clearWinner), decryptionProof);
+        winner[matchId] = clearWinner;
+        emit WinnerRevealed(matchId, clearWinner);
+    }
     /// @dev Computes scoring entirely over ciphertexts. Invalid action codes (6-255)
     ///      produce zero points for that player and are never revealed.
     function _resolveRound(uint256 matchId, MatchInfo storage game) private {
