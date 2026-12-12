@@ -418,7 +418,7 @@ export default function WalletPanel() {
   }
 
   async function publishWinner() {
-    if (!/^\\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
+    if (!/^\d+$/.test(matchId) || BigInt(matchId) < 1n) throw new Error('Enter a valid match ID.');
     const contract = await getContract();
     const id = BigInt(matchId);
     const alreadyPublished = Number(await contract.winner(id));
