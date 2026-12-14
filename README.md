@@ -2,6 +2,10 @@
 
 **VEILRUN is a two-player confidential tactical game on Sepolia.** Both players choose actions without revealing them to the opponent. Zama FHEVM evaluates the encrypted actions and scores, and the game publishes only the final winner (with a verifiable decryption proof).
 
+## Disclaimer
+
+This project is not audited, endorsed or operated by Zama. Use at your own risk.
+
 - **Frontend:** React 19, TypeScript, Vite, ethers v6, Zama FHE SDK
 - **Contracts:** Solidity 0.8.28, Hardhat, Zama FHEVM
 - **Network:** Ethereum Sepolia (chain ID 11155111)
