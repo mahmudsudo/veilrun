@@ -18,7 +18,7 @@ export default function App() {
       </section>
 
       <WalletPanel />
-      <footer><span>VEILRUN © 2026</span><span>BUILT FOR THE ZAMA CONFIDENTIAL GAMING CHALLENGE</span><span>SEPOLIA MULTIPLAYER</span></footer>
+      <footer><span>VEILRUN © 2026</span><span>BUILT FOR THE ZAMA CONFIDENTIAL GAMING CHALLENGE</span><span>SEPOLIA MULTIPLAYER</span><span className="footer-disclaimer">This project is not audited, endorsed or operated by Zama. Use at your own risk.</span></footer>
     </main>
   );
 }
