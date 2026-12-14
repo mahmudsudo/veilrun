@@ -689,11 +689,11 @@ export default function WalletPanel() {
   const roleLabel = account && matchInfo ? account.toLowerCase() === matchInfo.creator.toLowerCase() ? 'CREATOR' : account.toLowerCase() === matchInfo.opponent.toLowerCase() ? 'CHALLENGER' : 'SPECTATOR' : 'WALLET NOT CONNECTED';
   const winnerLabel = publicWinner === 1 ? 'CREATOR WINS' : publicWinner === 2 ? 'CHALLENGER WINS' : publicWinner === 3 ? 'DRAW — EVEN MATCH' : '';
   const actionDetails: Record<string, string> = {
-    '0': 'Move quietly through the facility.',
+    '0': 'Advance your private Infiltrate mission.',
     '1': 'Attempt to steal a data shard.',
-    '2': 'Punish a rival who chooses to steal.',
-    '3': 'Gather intelligence for your mission.',
-    '4': 'Avoid incoming sabotage damage.',
+    '2': 'Deal 20 damage unless the rival Evades; catch Steal for 8 points.',
+    '3': 'Pursue your private Scan mission.',
+    '4': 'Avoid 20 damage if your rival chooses Sabotage.',
     '5': 'Convert a secured shard into points.',
   };
 
