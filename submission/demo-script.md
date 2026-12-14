@@ -20,7 +20,7 @@ Show both players submitting and the round advancing. Repeat quickly or use a pr
 
 ## 1:25–1:55 — Private state
 
-“Each player can decrypt their own score, health, shards, mission bonus, and round history. These values are ACL-protected. Switching wallets changes which private state can be decrypted.”
+“Each player can decrypt their own score, health, shards, mission bonus, loot roll, and round history. These values are ACL-protected. Vault loot comes from Zama's on-chain encrypted random generator; the player can check their reward against the published tier table without exposing the roll to the opponent. Switching wallets changes which private state can be decrypted.”
 
 Show wallet A's private log, then wallet B's private log. Do not show private values from A while presenting B's view.
 
@@ -38,4 +38,4 @@ Show the completed match and leaderboard.
 
 ## 2:45–3:00 — Close
 
-“VEILRUN demonstrates a game mechanic that depends on confidentiality: simultaneous decisions with private state and a publicly verifiable outcome. The source code, Sepolia contract, and live demo are linked in the submission.”
+“VEILRUN demonstrates a game mechanic that depends on confidentiality: simultaneous decisions with private state and a publicly verifiable winner. The source code, Sepolia contract, and live demo are linked in the submission.”
