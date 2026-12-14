@@ -222,7 +222,7 @@ contract VeilrunGame is ZamaEthereumConfig {
         _recordPoints(matchId, game.creator, round, creatorPoints);
         _recordPoints(matchId, game.opponent, round, opponentPoints);
 
-        // A sabotage catches a player who chose Steal. Evade avoids the hit.
+        // Sabotage damages any exposed action; Evade is the explicit counter.
         euint16 creatorDamage = _calculateDamage(creatorAction, opponentAction);
         euint16 opponentDamage = _calculateDamage(opponentAction, creatorAction);
         _recordDamage(matchId, game.creator, round, creatorDamage);
@@ -458,14 +458,14 @@ contract VeilrunGame is ZamaEthereumConfig {
         FHE.allow(initialHealth, player);
     }
 
-    /// @dev Deal 20 damage when a player chooses Steal and the rival chooses Sabotage.
+    /// @dev Deal 20 damage when the rival chooses Sabotage, unless this player Evades.
     ///      The comparison and resulting damage remain encrypted.
     function _calculateDamage(euint8 ownAction, euint8 rivalAction) private returns (euint16) {
-        ebool caughtStealing = FHE.and(
-            FHE.eq(ownAction, ACTION_STEAL),
+        ebool exposedToSabotage = FHE.and(
+            FHE.ne(ownAction, ACTION_EVADE),
             FHE.eq(rivalAction, ACTION_SABOTAGE)
         );
-        return FHE.select(caughtStealing, FHE.asEuint16(20), FHE.asEuint16(0));
+        return FHE.select(exposedToSabotage, FHE.asEuint16(20), FHE.asEuint16(0));
     }
 
     function _recordDamage(uint256 matchId, address player, uint8 round, euint16 damage) private {
