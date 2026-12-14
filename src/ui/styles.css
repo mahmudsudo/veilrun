@@ -209,3 +209,7 @@
 .command-privacy-footnote{display:flex;align-items:flex-start;gap:7px;padding-top:12px;border-top:1px solid #253349}.command-privacy-footnote svg{flex:none;color:#79dfd0}
 @media(max-width:800px){.command-competition-grid{grid-template-columns:1fr}}
 @media(max-width:560px){.command-competition{padding:18px 15px}.command-competition-heading{align-items:flex-start;flex-direction:column}.command-competition-heading>.command-button{width:100%}.command-leaderboard,.command-completed{padding:10px}.command-leaderboard-row{grid-template-columns:22px minmax(0,1fr) auto;gap:6px}}
+
+
+/* Required project disclaimer */
+.footer-disclaimer{flex-basis:100%;padding-top:10px;border-top:1px solid var(--line);color:#a0a8ba;font:9px/1.6 Manrope,ui-sans-serif,system-ui,sans-serif;letter-spacing:0}
