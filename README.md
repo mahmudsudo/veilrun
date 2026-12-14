@@ -10,7 +10,7 @@ This project is not audited, endorsed or operated by Zama. Use at your own risk.
 - **Contracts:** Solidity 0.8.28, Hardhat, Zama FHEVM
 - **Network:** Ethereum Sepolia (chain ID 11155111)
 - **Deployed contract:** [0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8](https://sepolia.etherscan.io/address/0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8)
-- **Frontend:** deployed on Render (add the current public Render URL to the submission form and this README after verifying the deployment).
+- **Live frontend:** https://veilrun.onrender.com/
 
 ## How a match works
 
@@ -21,6 +21,23 @@ This project is not audited, endorsed or operated by Zama. Use at your own risk.
 5. The players repeat the process for five rounds.
 6. At the end, the contract compares encrypted totals, including private mission bonuses. Only an encrypted winner code is made publicly decryptable. A Zama decryption proof is checked on-chain before the public winner is finalized.
 7. Each player can separately decrypt their own private stats and round-by-round results. Those values are not exposed to the opponent or the public competition board.
+
+## Tactical actions and counterplay
+
+- **Infiltrate** and **Scan** can complete the matching private mission; the mission assignment is encrypted and unique to each player.
+- **Steal** earns 10 base points and secures a shard unless the rival chooses Sabotage.
+- **Sabotage** deals 20 encrypted damage to a rival who does not Evade. It also earns 8 points when it catches a Steal.
+- **Evade** is the explicit counter to Sabotage and prevents its damage.
+- **Extract** earns 15 points when the player has a shard and the rival is not sabotaging.
+- A completed private mission grants a one-time +12 bonus. Scores, health, inventory, mission state, and round outcomes remain encrypted.
+
+## Randomness and fairness
+
+Vault loot and private mission assignments use Zama FHEVM's on-chain encrypted random-number generator inside state-changing transactions. No browser RNG or external randomness oracle determines these values. Loot uses a bounded 0–15 roll: 0–7 grants +5, 8–11 grants +10, 12–14 grants +20, and 15 grants +40. The player can decrypt their own roll and verify the reward against this fixed table; the opponent and public archive do not receive the roll. Zama's encrypted computation keeps the random value private while the contract computes the corresponding reward. See the [Zama random-number guide](https://docs.zama.org/protocol/solidity-guides/smart-contract/operations/random).
+
+## ERC-7984 confidential tokens
+
+ERC-7984 is not applicable to the current VEILRUN prototype: the game has no token-denominated wagers, balances, transfers, or prize pool. Adding a token solely to claim ERC-7984 support would introduce an unnecessary asset and security surface. The game uses encrypted FHEVM state directly for its core mechanics.
 
 ## Confidentiality model
 
