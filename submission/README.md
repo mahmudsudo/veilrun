@@ -15,7 +15,7 @@ VEILRUN is a two-player simultaneous-action tactical game on Ethereum Sepolia. I
 
 - Source code: https://github.com/mahmudsudo/veilrun
 - Contract: https://sepolia.etherscan.io/address/0x54dd9FEa2259E402c36A81b53d577b51AdBF8Bd8
-- Live demo: **INSERT AND VERIFY THE CURRENT RENDER URL**
+- Live demo: https://veilrun.onrender.com/
 - Demo video: **INSERT VIDEO URL**
 - X introduction: **INSERT PUBLISHED X POST URL**
 
@@ -46,7 +46,9 @@ Do not submit until the live website URL has been opened in a private browser wi
 - Both actions must be submitted before a round can be resolved.
 - The contract computes scoring and compares final totals over encrypted values.
 - The contract accepts a public winner only after verifying the Zama decryption proof.
-- Random loot is generated as encrypted FHE state during round resolution and remains player-private.
+- Vault loot and private mission assignments use `FHE.randEuint8` in state-changing transactions; no client RNG or external oracle is used. The player decrypts their own roll and verifies the reward against the published 0–15 tier table. The roll itself remains private, so it is not independently inspectable by the public.
+- Sabotage deals 20 encrypted damage to a rival who does not Evade; Evade is the explicit counter. Sabotage earns 8 points when it catches a Steal.
+- ERC-7984 is not applicable because this version has no confidential token balances, wagers, transfers, or token-denominated prizes.
 
 ## Known prototype limitations
 

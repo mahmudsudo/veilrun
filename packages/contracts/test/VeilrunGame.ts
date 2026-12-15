@@ -233,18 +233,25 @@ describe("VeilrunGame — confidential match foundation", function () {
     await expect(game.connect(mallory).getMyHealth(6)).to.be.reverted;
   });
 
-  it("lets Evade avoid sabotage damage", async function () {
+  it("makes Evade the counter to sabotage while exposed actions take private damage", async function () {
     const [alice, bob] = await hre.ethers.getSigners();
     await (await game.connect(alice).createMatch()).wait(); // match 7
     await (await game.connect(bob).joinMatch(7)).wait();
 
+    // Infiltrate is exposed: Sabotage deals 20 encrypted damage.
+    await submitEncryptedAction(7, alice, 0); // Infiltrate
+    await submitEncryptedAction(7, bob, 2); // Sabotage
+    await (await game.connect(alice).advanceRound(7)).wait();
+    expect(await decryptHealth(7, alice)).to.equal(80n);
+    expect(await decryptRoundDamage(7, 1, alice)).to.equal(20n);
+
+    // Evade explicitly counters the next Sabotage.
     await submitEncryptedAction(7, alice, 4); // Evade
     await submitEncryptedAction(7, bob, 2); // Sabotage
     await (await game.connect(alice).advanceRound(7)).wait();
-
-    expect(await decryptHealth(7, alice)).to.equal(100n);
+    expect(await decryptHealth(7, alice)).to.equal(80n);
+    expect(await decryptRoundDamage(7, 2, alice)).to.equal(0n);
     expect(await decryptHealth(7, bob)).to.equal(100n);
-    expect(await decryptRoundDamage(7, 1, alice)).to.equal(0n);
   });
 
 
