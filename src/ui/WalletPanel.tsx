@@ -200,11 +200,12 @@ export default function WalletPanel() {
     let active = true;
     let interval: ReturnType<typeof setInterval> | undefined;
     let syncing = false;
+    let previousSnapshot: MatchInfo | undefined;
     const id = BigInt(matchId);
     const provider = new BrowserProvider(window.ethereum as never);
     const readContract = new Contract(CONTRACT_ADDRESS, ABI, provider);
     const sync = async () => {
-      if (!active || syncing) return;
+      if (!active || syncing || document.visibilityState === 'hidden') return;
       syncing = true;
       setIsSyncing(true);
       try {
@@ -214,6 +215,23 @@ export default function WalletPanel() {
         if (!active || chain.chainId !== SEPOLIA_CHAIN_ID) return;
         const next = readMatch(info);
         setPublicWinner(Number(winnerCode));
+        if (previousSnapshot) {
+          const zeroAddress = '0x0000000000000000000000000000000000000000';
+          if (previousSnapshot.opponent.toLowerCase() === zeroAddress && next.opponent.toLowerCase() !== zeroAddress) {
+            setStatus('Your rival has joined the match. Both players can now submit encrypted actions.');
+          } else if (!previousSnapshot.creatorSubmitted && next.creatorSubmitted) {
+            setStatus('Creator has sealed an encrypted action. Waiting for the challenger.');
+          } else if (!previousSnapshot.opponentSubmitted && next.opponentSubmitted) {
+            setStatus('Challenger has sealed an encrypted action. Waiting for the creator.');
+          } else if (next.currentRound > previousSnapshot.currentRound) {
+            setStatus(next.status === 3n
+              ? 'The final round has been resolved on-chain. The match is complete.'
+              : 'Round resolved on-chain. Round ' + next.currentRound.toString() + ' is now active.');
+          } else if (previousSnapshot.status !== 3n && next.status === 3n) {
+            setStatus('Match resolved on-chain. The final result is being prepared.');
+          }
+        }
+        previousSnapshot = next;
         setMatchInfo((previous) => {
           if (previous && previous.creator === next.creator && previous.opponent === next.opponent &&
               previous.currentRound === next.currentRound && previous.status === next.status &&
@@ -228,9 +246,19 @@ export default function WalletPanel() {
         if (active) setIsSyncing(false);
       }
     };
+    const refreshWhenActive = () => { if (document.visibilityState === 'visible') void sync(); };
     void sync();
-    interval = setInterval(() => { void sync(); }, 7000);
-    return () => { active = false; if (interval) clearInterval(interval); };
+    interval = setInterval(() => { void sync(); }, 2000);
+    window.addEventListener('focus', refreshWhenActive);
+    window.addEventListener('online', refreshWhenActive);
+    document.addEventListener('visibilitychange', refreshWhenActive);
+    return () => {
+      active = false;
+      if (interval) clearInterval(interval);
+      window.removeEventListener('focus', refreshWhenActive);
+      window.removeEventListener('online', refreshWhenActive);
+      document.removeEventListener('visibilitychange', refreshWhenActive);
+    };
   }, [account, matchId]);
 
   function playSound(kind: 'select' | 'success' | 'resolve') {
